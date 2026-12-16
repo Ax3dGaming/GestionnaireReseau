@@ -10,9 +10,14 @@ import type { DeviceTransport } from '../../domain/ports.js';
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]/g;
 // eslint-disable-next-line no-control-regex
 const ERASE_RE = /\x08+ +\x08+/g;
-const MORE_RE = / ?-{1,2} ?More ?-{1,2} ?|<--- More --->|More:\s*<space>[^\n]*/i;
-const PROMPT_RE = /(?:^|\n)[ \t]*([A-Za-z0-9_.\-/]*)(\([A-Za-z0-9_.\-/ ]+\))?([>#])[ \t]?$/;
-const SYSLOG_TAIL_RE = /(\n[^\n]*%[A-Z0-9_]+-\d-[A-Z0-9_]+:[^\n]*)+\n*$/;
+const MORE_RE =
+  / ?-{1,2} ?More ?-{1,2} ?|<--- More --->|More:\s*<space>[^\n]*<return>[^\n]*/i;
+const MORE_FALLBACK_RE = /More:\s*<space>[^\n]*$/i;
+const PROMPT_RE =
+  /(?:^|\n)[ \t]*([A-Za-z0-9_.\-/]*)(\([A-Za-z0-9_.\-/,: ]+\))?([>#])[ \t]*$/;
+const SYSLOG_TAG_RE = /%[A-Za-z0-9_]+-[0-7A-Za-z]-[A-Za-z0-9_]+:/;
+const INLINE_SYSLOG_AFTER_PROMPT_RE =
+  /((?:^|\n)[ \t]*[A-Za-z0-9_.\-/]*(?:\([A-Za-z0-9_.\-/,: ]+\))?[>#])[ \t]*[^\n]*%[A-Za-z0-9_]+-[0-7A-Za-z]-[A-Za-z0-9_]+:[^\n]*\n*$/;
 const ERR_RE =
   /%\s*(Invalid|Incomplete|Ambiguous|Unknown|Unrecognized|Bad |Error|Cannot|Can't|No such|Failed|Denied|Access denied|Not allowed)|%[^\n]*(does not exist|must be|out of range|not supported|too long|too short)/i;
 
@@ -60,13 +65,42 @@ export function cleanCiscoText(text: string): string {
     .replaceAll('\x07', '');
 }
 
+export function stripTrailingSyslog(buf: string): string {
+  let out = buf;
+  while (true) {
+    const afterInline = out.replace(INLINE_SYSLOG_AFTER_PROMPT_RE, '$1');
+    if (afterInline !== out) {
+      out = afterInline;
+      break;
+    }
+    const trimmed = out.replace(/\n+$/, '');
+    const nlIdx = trimmed.lastIndexOf('\n');
+    if (nlIdx < 0) {
+      break;
+    }
+    const lastLine = trimmed.slice(nlIdx + 1);
+    if (SYSLOG_TAG_RE.test(lastLine)) {
+      out = trimmed.slice(0, nlIdx).replace(/\n+$/, '');
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+
+function endsWithSyslogLine(buf: string): boolean {
+  const trimmed = buf.replace(/\n+$/, '');
+  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1);
+  return SYSLOG_TAG_RE.test(lastLine);
+}
+
 export function hasCiscoPrompt(buf: string): boolean {
-  const cleaned = buf.replace(SYSLOG_TAIL_RE, '');
+  const cleaned = stripTrailingSyslog(buf);
   return PROMPT_RE.test(cleaned);
 }
 
 export function extractLastLine(buf: string): string {
-  const cleaned = buf.replace(SYSLOG_TAIL_RE, '').replace(/\n+$/, '');
+  const cleaned = stripTrailingSyslog(buf).replace(/\n+$/, '');
   const lines = cleaned.split('\n');
   return (lines[lines.length - 1] ?? '').trim();
 }
@@ -131,6 +165,9 @@ export class CiscoSession {
     let buf = '';
     let mark = 0;
     const end = Date.now() + timeoutMs;
+    let lastDataMs = Date.now();
+    let syslogNudges = 0;
+    const syslogNudgeDelayMs = this.transport.kind === 'sim' ? 100 : 2000;
 
     while (true) {
       if (Date.now() > end) {
@@ -139,7 +176,8 @@ export class CiscoSession {
       const chunk = await this.readClean(this.transport.kind === 'sim' ? 20 : 200);
       if (chunk) {
         buf += chunk;
-        if (MORE_RE.test(buf.slice(-40))) {
+        lastDataMs = Date.now();
+        if (MORE_RE.test(buf.slice(-120))) {
           buf = buf.replace(MORE_RE, '');
           await this.transport.send(' ');
           continue;
@@ -154,15 +192,30 @@ export class CiscoSession {
         }
         continue;
       }
+      if (MORE_FALLBACK_RE.test(buf.slice(-120))) {
+        buf = buf.replace(MORE_FALLBACK_RE, '');
+        await this.transport.send(' ');
+        continue;
+      }
       if (buf.length > mark && hasCiscoPrompt(buf)) {
         this.prompt = extractLastLine(buf);
         return buf;
+      }
+      if (
+        buf.length > mark &&
+        syslogNudges < 2 &&
+        Date.now() - lastDataMs >= syslogNudgeDelayMs &&
+        endsWithSyslogLine(buf)
+      ) {
+        syslogNudges += 1;
+        lastDataMs = Date.now();
+        await this.transport.send(this.nl);
       }
     }
   }
 
   static stripOutput(buf: string, cmd: string): string {
-    const cleaned = buf.replace(SYSLOG_TAIL_RE, '');
+    const cleaned = stripTrailingSyslog(buf);
     const lines = cleaned.split('\n');
     while (lines.length > 0 && !lines[0]!.trim()) {
       lines.shift();
@@ -212,8 +265,8 @@ export class CiscoSession {
             "Identifiants refusés par l'appareil. Corrigez-les dans les Paramètres.",
           );
         }
-        if (MORE_RE.test(tail.slice(-40))) {
-          buf = buf.replace(MORE_RE, '');
+        if (MORE_RE.test(tail.slice(-120)) || MORE_FALLBACK_RE.test(tail.slice(-120))) {
+          buf = buf.replace(MORE_RE, '').replace(MORE_FALLBACK_RE, '');
           await this.transport.send('q');
           continue;
         }

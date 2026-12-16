@@ -709,6 +709,16 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
         };
       }
 
+      if (err instanceof CommandTimeoutError) {
+        app.log.warn(
+          {
+            deviceId: id,
+            action: body.action,
+            partialTail: err.partial.slice(-240),
+          },
+          'Cisco action command timeout',
+        );
+      }
       const msg = err instanceof Error ? err.message : String(err);
       db.insertJournal({
         deviceId: id,

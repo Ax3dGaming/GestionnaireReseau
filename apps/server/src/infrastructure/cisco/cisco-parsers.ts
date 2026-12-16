@@ -572,6 +572,13 @@ export async function fetchDeviceOverview(
     kind === 'cisco_smb' || (kind !== 'ios_router' && /Active-image:/i.test(verRaw));
 
   if (isDetectedSmb) {
+    if (kind !== 'cisco_smb') {
+      try {
+        await session.run('terminal datadump', 8000);
+      } catch {
+        // optional
+      }
+    }
     try {
       const sysInfo = parseSmbSystem(await session.run('show system', 20000));
       if (sysInfo.model) ver.model = sysInfo.model;
