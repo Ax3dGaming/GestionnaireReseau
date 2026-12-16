@@ -550,6 +550,122 @@ class SimDevice {
       'Total cdp entries displayed : 1',
     ].join('\n');
   }
+
+  renderMacAddressTable(): string {
+    const activeByLabel = new Map<string, SimIface>();
+    for (const iface of this.ifaces) {
+      if (iface.admin && iface.link) {
+        activeByLabel.set(iface.label, iface);
+      }
+    }
+
+    const pickPort = (candidates: readonly string[]): SimIface | undefined => {
+      for (const lbl of candidates) {
+        const hit = activeByLabel.get(lbl);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+
+    const demoGroups: ReadonlyArray<{
+      candidates: readonly string[];
+      macs: readonly string[];
+      vlan?: number;
+    }> = [
+      { candidates: ['1'], macs: ['4c:72:b9:11:22:33'] }, // Dell — axed-pc
+      { candidates: ['2', '3'], macs: ['00:80:77:44:55:66'] }, // Brother — Imprimante-Bureau
+      {
+        candidates: ['5', '4'],
+        macs: ['fc:ec:da:77:88:01', 'f0:18:98:77:88:02', '28:6c:07:77:88:03'], // Borne-WiFi + iPhone + Redmi-Note-12
+        vlan: 10,
+      },
+      { candidates: ['9', '10'], macs: ['00:11:32:aa:bb:10'] }, // Synology — NAS-Synology
+      { candidates: ['14', '13'], macs: ['44:19:b6:cc:dd:14'] }, // Hikvision — Camera-Entree
+      { candidates: ['25', 'A'], macs: ['00:26:0b:00:19:21'] }, // Cisco 1921 uplink
+    ];
+
+    const resolvedBindings: Array<{ iface: SimIface; mac: string; vlan: number }> = [];
+    for (const grp of demoGroups) {
+      const iface = pickPort(grp.candidates);
+      if (!iface) continue;
+      for (const mac of grp.macs) {
+        resolvedBindings.push({ iface, mac, vlan: grp.vlan ?? iface.vlan });
+      }
+    }
+
+    const rows: string[] = [];
+    if (this.kind === 'cisco_smb') {
+      rows.push('Flags: I - Internal usage VLAN');
+      rows.push('    Vlan          Mac Address         Port       Type');
+      rows.push('------------ --------------------- ---------- ----------');
+      for (const item of resolvedBindings) {
+        rows.push(
+          `     ${String(item.vlan).padEnd(6)} ${item.mac.padEnd(21)} gi${item.iface.label.padEnd(8)} dynamic`,
+        );
+      }
+      return rows.join('\n');
+    }
+
+    if (this.kind === 'cat1900') {
+      rows.push('Address         Dest Interface  Type     VLAN');
+      rows.push('---------------------------------------------');
+      for (const item of resolvedBindings) {
+        const dotted = item.mac.replace(/:/g, '').replace(/(.{4})(.{4})(.{4})/, '$1.$2.$3');
+        rows.push(`${dotted}  ${item.iface.name.padEnd(22)} Dynamic  ${item.vlan}`);
+      }
+      return rows.join('\n');
+    }
+
+    rows.push('          Mac Address Table');
+    rows.push('-------------------------------------------');
+    rows.push('Vlan    Mac Address       Type        Ports');
+    rows.push('----    -----------       --------    -----');
+    for (const item of resolvedBindings) {
+      const dotted = item.mac.replace(/:/g, '').replace(/(.{4})(.{4})(.{4})/, '$1.$2.$3');
+      rows.push(
+        `${String(item.vlan).padStart(4)}    ${dotted}    DYNAMIC     ${shortenInterfaceName(item.iface.name)}`,
+      );
+    }
+    return rows.join('\n');
+  }
+
+  renderArpTable(): string {
+    const entries: ReadonlyArray<{ ip: string; mac: string; iface: string }> = [
+      { ip: '192.168.1.2', mac: '00:1b:54:00:00:02', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.10', mac: '4c:72:b9:11:22:33', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.20', mac: '00:80:77:44:55:66', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.30', mac: 'fc:ec:da:77:88:01', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.31', mac: 'f0:18:98:77:88:02', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.32', mac: '28:6c:07:77:88:03', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.50', mac: '00:11:32:aa:bb:10', iface: 'GigabitEthernet0/0' },
+      { ip: '192.168.1.60', mac: '44:19:b6:cc:dd:14', iface: 'GigabitEthernet0/0' },
+    ];
+    const header = 'Protocol  Address          Age (min)  Hardware Addr   Type   Interface';
+    const rows = entries.map((e) => {
+      const dotted = e.mac.replace(/:/g, '').replace(/(.{4})(.{4})(.{4})/, '$1.$2.$3');
+      return `Internet  ${e.ip.padEnd(16)} 2          ${dotted}  ARPA   ${e.iface}`;
+    });
+    return [header, ...rows].join('\n');
+  }
+
+  renderDhcpBindings(): string {
+    const entries: ReadonlyArray<{ ip: string; mac: string; host: string }> = [
+      { ip: '192.168.1.10', mac: '4c:72:b9:11:22:33', host: 'axed-pc' },
+      { ip: '192.168.1.20', mac: '00:80:77:44:55:66', host: 'Imprimante-Bureau' },
+      { ip: '192.168.1.30', mac: 'fc:ec:da:77:88:01', host: 'Borne-WiFi' },
+      { ip: '192.168.1.31', mac: 'f0:18:98:77:88:02', host: 'iPhone' },
+      { ip: '192.168.1.32', mac: '28:6c:07:77:88:03', host: 'Redmi-Note-12' },
+      { ip: '192.168.1.50', mac: '00:11:32:aa:bb:10', host: 'NAS-Synology' },
+      { ip: '192.168.1.60', mac: '44:19:b6:cc:dd:14', host: 'Camera-Entree' },
+    ];
+    const header = 'IP address       Client-ID/Hardware address     Lease expiration        Type       Hostname';
+    const rows = entries.map((e) => {
+      const raw = '01' + e.mac.replace(/:/g, '');
+      const dotted = `${raw.slice(0, 4)}.${raw.slice(4, 8)}.${raw.slice(8, 12)}.${raw.slice(12, 14)}`;
+      return `${e.ip.padEnd(17)}${dotted.padEnd(31)}Dec 17 2026 10:00 AM    Automatic  ${e.host}`;
+    });
+    return [header, ...rows].join('\n');
+  }
 }
 
 const REACHABLE_EXTRA = new Set(['8.8.8.8', '1.1.1.1', '192.168.1.10', '203.0.113.1']);
@@ -749,7 +865,11 @@ export class SimulatorTransport implements DeviceTransport {
       this.outQueue.push(`${line}\nEnter configuration commands, one per line.\n${this.promptString()}`);
       return;
     }
-    if (matchCommand(line, 'terminal length *') || matchCommand(line, 'terminal width *')) {
+    if (
+      matchCommand(line, 'terminal length *') ||
+      matchCommand(line, 'terminal width *') ||
+      matchCommand(line, 'terminal datadump')
+    ) {
       this.outQueue.push(`${line}\n${this.promptString()}`);
       return;
     }
@@ -793,6 +913,18 @@ export class SimulatorTransport implements DeviceTransport {
     }
     if (matchCommand(line, 'show cdp neighbors')) {
       this.outQueue.push(`${line}\n${this.dev.renderCdpNeighbors()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show mac address-table') || matchCommand(line, 'show mac-address-table')) {
+      this.outQueue.push(`${line}\n${this.dev.renderMacAddressTable()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show ip arp') || matchCommand(line, 'show arp')) {
+      this.outQueue.push(`${line}\n${this.dev.renderArpTable()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show ip dhcp binding')) {
+      this.outQueue.push(`${line}\n${this.dev.renderDhcpBindings()}\n${this.promptString()}`);
       return;
     }
     if (matchCommand(line, 'write memory') || matchCommand(line, 'copy running-config startup-config')) {

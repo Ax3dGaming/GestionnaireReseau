@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   BookOpen,
+  GitFork,
   Home,
   Info,
   List,
@@ -24,6 +25,7 @@ import { HelpPage } from './pages/HelpPage';
 import { HomePage } from './pages/HomePage';
 import { JournalPage } from './pages/JournalPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { TopologyPage } from './pages/TopologyPage';
 
 export function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatusDTO | null>(null);
@@ -183,6 +185,18 @@ export function App() {
           <Home className="h-4 w-4" /> Accueil
         </button>
 
+        <button
+          type="button"
+          onClick={() => navigate('carte')}
+          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+            page === 'carte'
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+          }`}
+        >
+          <GitFork className="h-4 w-4" /> Carte réseau
+        </button>
+
         <div className="px-3 pt-4 pb-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
           Mes appareils ({state.devices.length})
         </div>
@@ -325,6 +339,8 @@ export function App() {
               onNavigate={navigate}
               onToast={pushToast}
             />
+          ) : page === 'carte' ? (
+            <TopologyPage onNavigate={navigate} onToast={pushToast} />
           ) : page === 'diagnostic' ? (
             <DiagnosticPage onToast={pushToast} />
           ) : page === 'sauvegardes' ? (

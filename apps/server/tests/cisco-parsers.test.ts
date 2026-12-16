@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  normalizeMac,
   parseCat1900Interfaces,
   parseCat1900VlanMembership,
   parseCat1900Vlans,
   parseCdpNeighbors,
+  parseCiscoArpTable,
+  parseCiscoDhcpBindings,
   parseCiscoPing,
   parseCiscoTraceroute,
   parseIosVlanBrief,
   parseIpInterfaceBrief,
+  parseLldpNeighbors,
+  parseMacAddressTable,
   parseSmbInterfacesStatus,
   parseSmbVlans,
   parseVersion,
@@ -132,5 +137,47 @@ describe('Cisco CLI output parsers', () => {
     expect(vlans.vlans).toEqual([{ id: 1, name: 'default' }]);
     expect(vlans.portVlan.get('gi3')).toBe(1);
     expect(vlans.portVlan.get('gi25')).toBe(1);
+  });
+
+  it('parses MAC tables (SMB, IOS, Cat1900), ARP, DHCP bindings, and LLDP neighbors', () => {
+    expect(normalizeMac('014c.72b9.1122.33')).toBe('4c:72:b9:11:22:33');
+    expect(normalizeMac('AA-BB-CC-DD-EE-FF')).toBe('aa:bb:cc:dd:ee:ff');
+
+    const smbMacs = parseMacAddressTable(
+      [
+        'Flags: I - Internal usage VLAN',
+        '    Vlan          Mac Address         Port       Type',
+        '------------ --------------------- ---------- ----------',
+        '     1       4c:72:b9:11:22:33        gi1       dynamic',
+        '     10      f0:18:98:77:88:02        gi24      dynamic',
+        '     1       00:1b:54:00:00:02        0         self',
+      ].join('\n'),
+    );
+    expect(smbMacs).toHaveLength(2);
+    expect(smbMacs[0]).toMatchObject({ vlan: 1, mac: '4c:72:b9:11:22:33', port: 'gi1' });
+
+    const iosMacs = parseMacAddressTable(
+      '  1    4c72.b911.2233    DYNAMIC     Gi0/1\n* 10   f018.9877.8802    DYNAMIC     Fa0/4\n  1    001b.5400.0001    STATIC      CPU',
+    );
+    expect(iosMacs).toHaveLength(2);
+    expect(iosMacs[1]).toMatchObject({ vlan: 10, mac: 'f0:18:98:77:88:02', port: 'Fa0/4' });
+
+    const arp = parseCiscoArpTable(
+      'Internet  192.168.1.10   2   4c72.b911.2233  ARPA   GigabitEthernet0/0\nvlan 1 gi24 192.168.1.31 f0:18:98:77:88:02 dynamic',
+    );
+    expect(arp.get('4c:72:b9:11:22:33')).toBe('192.168.1.10');
+    expect(arp.get('f0:18:98:77:88:02')).toBe('192.168.1.31');
+
+    const dhcp = parseCiscoDhcpBindings(
+      '192.168.1.10  014c.72b9.1122.33  Dec 17 2026 10:00 AM  Automatic  axed-pc',
+    );
+    expect(dhcp).toEqual([{ ip: '192.168.1.10', mac: '4c:72:b9:11:22:33', hostname: 'axed-pc' }]);
+
+    const lldp = parseLldpNeighbors(
+      'Port   Device ID          Port ID  System Name   Capabilities  TTL\ngi25   00:26:0b:00:19:21  Gi0/0    Routeur-1921  R             120',
+    );
+    expect(lldp).toEqual([
+      { device: 'Routeur-1921', local: 'gi25', platform: 'LLDP', remote: 'Gi0/0' },
+    ]);
   });
 });

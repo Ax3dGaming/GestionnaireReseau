@@ -38,8 +38,8 @@ describe('SQLite reversible migrations', () => {
     db.exec('PRAGMA foreign_keys = ON;');
 
     const firstUp = migrateUp(db);
-    expect(firstUp).toEqual([1, 2, 3]);
-    expect(getAppliedVersions(db)).toEqual([1, 2, 3]);
+    expect(firstUp).toEqual([1, 2, 3, 4]);
+    expect(getAppliedVersions(db)).toEqual([1, 2, 3, 4]);
 
     const seededDevices = db.prepare('SELECT id FROM devices ORDER BY position_order').all() as Array<{
       id: string;
@@ -47,11 +47,11 @@ describe('SQLite reversible migrations', () => {
     expect(seededDevices.map((d) => d.id)).toEqual(['router', 'switch']);
 
     const rolledBack = migrateDown(db, 0);
-    expect(rolledBack).toEqual([3, 2, 1]);
+    expect(rolledBack).toEqual([4, 3, 2, 1]);
     expect(getAppliedVersions(db)).toEqual([]);
 
     const reapplied = migrateUp(db);
-    expect(reapplied).toEqual([1, 2, 3]);
+    expect(reapplied).toEqual([1, 2, 3, 4]);
     db.close();
   });
 });

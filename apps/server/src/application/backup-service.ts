@@ -246,8 +246,17 @@ export class BackupService {
         let saved: string | undefined;
         if (res.errors.length === 0 && settings.autoSave && DEVICE_KINDS[dev.type].canSave) {
           await sess.ensureEnable();
-          const saveOut = await sess.run('write memory', 60000, SAVE_ANSWERS);
-          if (saveOut.includes('OK')) {
+          const saveCmd =
+            dev.type === 'cisco_smb' ? 'copy running-config startup-config' : 'write memory';
+          let saveOut = await sess.run(saveCmd, 60000, SAVE_ANSWERS);
+          if (
+            dev.type !== 'cisco_smb' &&
+            (/Unrecognized|Invalid|Wrong number/i.test(saveOut) ||
+              (!saveOut.includes('OK') && !/Copy succeeded/i.test(saveOut)))
+          ) {
+            saveOut = await sess.run('copy running-config startup-config', 60000, SAVE_ANSWERS);
+          }
+          if (saveOut.includes('OK') || /Copy succeeded/i.test(saveOut)) {
             saved = 'Configuration restaurée et enregistrée en mémoire.';
             this.sessions.unsaved.set(dev.id, false);
           }

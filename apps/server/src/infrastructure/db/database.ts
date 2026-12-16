@@ -7,6 +7,8 @@ import {
   type ConnectionMethod,
   type DeviceKind,
   type DevicePublicDTO,
+  type EndpointAliasDTO,
+  type EndpointIcon,
   type JournalEntryDTO,
   type PaginatedResult,
 } from '@gr/shared';
@@ -71,6 +73,14 @@ interface JournalRow {
   message: string;
   commands_json: string;
   demo: number;
+}
+
+interface EndpointAliasRow {
+  mac: string;
+  label: string;
+  icon: EndpointIcon;
+  notes: string;
+  updated_at: string;
 }
 
 function mapDeviceRow(row: DeviceRow): StoredDevice {
@@ -600,5 +610,57 @@ export class AppDatabase {
       commands,
       demo: Boolean(row.demo),
     };
+  }
+
+  // --- Endpoint Aliases (Topology custom names & icons) ---------------------
+  listEndpointAliases(): Map<string, EndpointAliasDTO> {
+    const rows = this.db
+      .prepare('SELECT mac, label, icon, notes, updated_at FROM endpoint_aliases ORDER BY mac ASC')
+      .all() as unknown as EndpointAliasRow[];
+    const map = new Map<string, EndpointAliasDTO>();
+    for (const r of rows) {
+      map.set(r.mac, {
+        mac: r.mac,
+        label: r.label,
+        icon: r.icon,
+        notes: r.notes,
+        updatedAt: r.updated_at,
+      });
+    }
+    return map;
+  }
+
+  upsertEndpointAlias(input: {
+    mac: string;
+    label: string;
+    icon: EndpointIcon;
+    notes: string;
+  }): EndpointAliasDTO {
+    this.db
+      .prepare(
+        `INSERT INTO endpoint_aliases (mac, label, icon, notes, updated_at)
+         VALUES (?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(mac) DO UPDATE SET
+           label = excluded.label,
+           icon = excluded.icon,
+           notes = excluded.notes,
+           updated_at = datetime('now')`,
+      )
+      .run(input.mac, input.label, input.icon, input.notes);
+
+    const row = this.db
+      .prepare('SELECT mac, label, icon, notes, updated_at FROM endpoint_aliases WHERE mac = ?')
+      .get(input.mac) as unknown as EndpointAliasRow;
+    return {
+      mac: row.mac,
+      label: row.label,
+      icon: row.icon,
+      notes: row.notes,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  deleteEndpointAlias(mac: string): void {
+    this.db.prepare('DELETE FROM endpoint_aliases WHERE mac = ?').run(mac);
   }
 }

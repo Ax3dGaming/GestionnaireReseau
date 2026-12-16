@@ -13,7 +13,10 @@ import type {
   DevicePublicDTO,
   DeviceStatusDTO,
   DiagnosticReportDTO,
+  EndpointAliasDTO,
+  EndpointIcon,
   JournalEntryDTO,
+  NetworkTopologyDTO,
   PaginatedResult,
   PingResultDTO,
   SerialPortDTO,
@@ -102,7 +105,7 @@ function getCsrfToken(): string {
 
 async function request<T>(
   path: string,
-  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown } = {},
+  options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown } = {},
 ): Promise<ApiResponse<T>> {
   const method = options.method ?? (options.body !== undefined ? 'POST' : 'GET');
   const headers: Record<string, string> = {};
@@ -259,6 +262,23 @@ export const api = {
 
   runDiagnostic: () =>
     request<DiagnosticReportDTO>('/api/diagnostic', { method: 'POST', body: {} }),
+
+  getTopology: (cached = false) =>
+    request<NetworkTopologyDTO>(`/api/topology${cached ? '?cached=1' : ''}`),
+  saveEndpointAlias: (payload: {
+    mac: string;
+    label: string;
+    icon: EndpointIcon;
+    notes: string;
+  }) =>
+    request<EndpointAliasDTO>('/api/topology/aliases', {
+      method: 'PUT',
+      body: payload,
+    }),
+  deleteEndpointAlias: (mac: string) =>
+    request<void>(`/api/topology/aliases/${encodeURIComponent(mac)}`, {
+      method: 'DELETE',
+    }),
 
   listJournal: (params: {
     page?: number;

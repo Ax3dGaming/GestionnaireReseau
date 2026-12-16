@@ -17,6 +17,7 @@ import {
   DEVICE_KINDS,
   DeviceCreateSchema,
   DeviceUpdateSchema,
+  EndpointAliasUpsertSchema,
   JournalQuerySchema,
   PingRequestSchema,
   ReloadDeviceSchema,
@@ -40,6 +41,7 @@ import { BackupService, toBackupDTO } from '../application/backup-service.js';
 import { DiagnosticService } from '../application/diagnostic-service.js';
 import { listLanIpv4Addresses, pcPing, tcpCheck } from '../application/network-probe.js';
 import { SessionManager } from '../application/session-manager.js';
+import { TopologyService } from '../application/topology-service.js';
 import type { AppConfig } from '../config/env.js';
 import {
   AppError,
@@ -51,6 +53,7 @@ import {
 } from '../domain/errors.js';
 import {
   fetchDeviceOverview,
+  normalizeMac,
   parseCdpNeighbors,
   parseCiscoPing,
   parseCiscoTraceroute,
@@ -112,6 +115,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
   const sessions = new SessionManager(db, config);
   const backups = new BackupService(db, sessions, config);
   const diagnostic = new DiagnosticService(db, sessions);
+  const topology = new TopologyService(db, sessions);
   const auth = new AuthService(db, config);
 
   const initialSettings = db.getSettings();
@@ -369,6 +373,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     if (body.demoMode !== undefined && body.demoMode !== current.demoMode) {
       await sessions.dropAll();
       sessions.clearOverview();
+      topology.clearCache();
     }
 
     // Automatically sign in the current browser session when enabling LAN mode so the user isn't locked out
@@ -408,6 +413,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
   app.post('/api/devices', async (request, reply) => {
     const body = parseBody(DeviceCreateSchema, request.body);
     const created = db.createDevice(body);
+    topology.clearCache();
     return reply.status(201).send({ ok: true, data: toPublicDevice(created) });
   });
 
@@ -417,6 +423,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     const updated = db.updateDevice(id, body);
     await sessions.drop(id);
     sessions.clearOverview(id);
+    topology.clearCache();
     return { ok: true, data: toPublicDevice(updated) };
   });
 
@@ -426,6 +433,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     sessions.clearOverview(id);
     sessions.unsaved.delete(id);
     db.deleteDevice(id);
+    topology.clearCache();
     return { ok: true };
   });
 
@@ -646,6 +654,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
       }
 
       sessions.clearOverview(id);
+      topology.clearCache();
       db.insertJournal({
         deviceId: id,
         deviceName: device.name,
@@ -747,7 +756,9 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
       title: 'Enregistrer la configuration',
       ok: true,
       message,
-      commands: ['write memory'],
+      commands: [
+        device.type === 'cisco_smb' ? 'copy running-config startup-config' : 'write memory',
+      ],
       demo: settings.demoMode,
     });
     return { ok: true, data: { message } };
@@ -998,6 +1009,41 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     } else if (process.platform === 'darwin') {
       execFile('open', [config.backupDir], () => undefined);
     }
+    return { ok: true };
+  });
+
+  // --- Network Topology & Endpoint Aliases ----------------------------------
+  app.get('/api/topology', async (request) => {
+    const query = request.query as { cached?: string };
+    const useCache = query.cached === '1' || query.cached === 'true';
+    const data = await topology.getTopology(useCache);
+    return { ok: true, data };
+  });
+
+  app.put('/api/topology/aliases', async (request) => {
+    const body = parseBody(EndpointAliasUpsertSchema, request.body);
+    const normalized = normalizeMac(body.mac);
+    if (!normalized) {
+      throw new ValidationError('Adresse MAC invalide.');
+    }
+    const saved = db.upsertEndpointAlias({
+      mac: normalized,
+      label: body.label,
+      icon: body.icon,
+      notes: body.notes,
+    });
+    topology.clearCache();
+    return { ok: true, data: saved };
+  });
+
+  app.delete('/api/topology/aliases/:mac', async (request) => {
+    const { mac } = request.params as { mac: string };
+    const normalized = normalizeMac(decodeURIComponent(mac));
+    if (!normalized) {
+      throw new ValidationError('Adresse MAC invalide.');
+    }
+    db.deleteEndpointAlias(normalized);
+    topology.clearCache();
     return { ok: true };
   });
 

@@ -197,6 +197,22 @@ export const MIGRATIONS: readonly Migration[] = [
       PRAGMA foreign_keys = ON;
     `,
   },
+  {
+    version: 4,
+    name: '004_endpoint_aliases',
+    up: `
+      CREATE TABLE IF NOT EXISTS endpoint_aliases (
+        mac TEXT PRIMARY KEY,
+        label TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'unknown',
+        notes TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      );
+    `,
+    down: `
+      DROP TABLE IF EXISTS endpoint_aliases;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

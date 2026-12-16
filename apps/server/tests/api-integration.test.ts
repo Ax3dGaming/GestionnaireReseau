@@ -287,4 +287,52 @@ describe('Fleet, simulator overview, actions, terminal, backups, diff, restore &
     expect(report.overallStatus).toBe('ok');
     expect(report.steps.length).toBeGreaterThanOrEqual(6);
   });
+
+  it('builds the network topology tree and persists custom endpoint aliases', async () => {
+    const topoRes = await bundle.app.inject({ method: 'GET', url: '/api/topology' });
+    expect(topoRes.statusCode).toBe(200);
+    const topo = topoRes.json().data;
+    expect(topo.nodes).toHaveLength(2);
+    expect(topo.summary.connectedEndpoints).toBeGreaterThanOrEqual(5);
+
+    const swNode = topo.nodes.find((n: { deviceId: string }) => n.deviceId === 'switch');
+    expect(swNode.uplinkDeviceId).toBe('router');
+    const port1 = swNode.ports.find((p: { label: string }) => p.label === '1');
+    expect(port1.endpoints[0]).toMatchObject({
+      mac: '4c:72:b9:11:22:33',
+      ip: '192.168.1.10',
+      displayName: 'axed-pc',
+    });
+
+    // Customize endpoint name & icon
+    const aliasRes = await bundle.app.inject({
+      method: 'PUT',
+      url: '/api/topology/aliases',
+      headers: mutatingHeaders(),
+      payload: {
+        mac: '4c:72:b9:11:22:33',
+        label: 'PC Principal',
+        icon: 'laptop',
+        notes: 'Bureau',
+      },
+    });
+    expect(aliasRes.statusCode).toBe(200);
+
+    const topoAfter = (await bundle.app.inject({ method: 'GET', url: '/api/topology' })).json().data;
+    const swAfter = topoAfter.nodes.find((n: { deviceId: string }) => n.deviceId === 'switch');
+    const port1After = swAfter.ports.find((p: { label: string }) => p.label === '1');
+    expect(port1After.endpoints[0]).toMatchObject({
+      displayName: 'PC Principal',
+      icon: 'laptop',
+      notes: 'Bureau',
+    });
+
+    // Reset alias
+    const delRes = await bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/topology/aliases/${encodeURIComponent('4c:72:b9:11:22:33')}`,
+      headers: mutatingHeaders(),
+    });
+    expect(delRes.statusCode).toBe(200);
+  });
 });

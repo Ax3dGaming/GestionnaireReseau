@@ -552,6 +552,191 @@ export function parseCdpNeighbors(text: string): CdpNeighborDTO[] {
   return res;
 }
 
+export interface MacTableEntry {
+  readonly vlan: number | null;
+  readonly mac: string;
+  readonly port: string;
+  readonly type: string;
+}
+
+export interface DhcpBindingEntry {
+  readonly ip: string;
+  readonly mac: string;
+  readonly hostname: string | null;
+}
+
+export function normalizeMac(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase().replace(/[^0-9a-f]/g, '');
+  if (cleaned.length === 14 && cleaned.startsWith('01')) {
+    // Cisco DHCP client-id often prefixes Ethernet MACs with hardware type 01
+    const hex = cleaned.slice(2);
+    return hex.match(/.{2}/g)?.join(':') ?? null;
+  }
+  if (cleaned.length !== 12) {
+    return null;
+  }
+  return cleaned.match(/.{2}/g)?.join(':') ?? null;
+}
+
+export function parseMacAddressTable(text: string): MacTableEntry[] {
+  const out: MacTableEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('-') || line.startsWith('Vlan') || line.startsWith('Flags')) {
+      continue;
+    }
+
+    // Format 1: Cisco Small Business (SG250/SG350/CBS)
+    // e.g. "  1   00:11:22:33:44:55   gi1   dynamic"
+    const smb =
+      /^(\d{1,4})\s+([0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2})\s+(\S+)\s+(\S+)/i.exec(
+        line,
+      );
+    if (smb) {
+      const vlan = Number(smb[1]!);
+      const mac = normalizeMac(smb[2]!);
+      const port = smb[3]!;
+      const type = smb[4]!.toLowerCase();
+      if (
+        mac &&
+        port !== '0' &&
+        !/^(self|cpu|drop|router|switch)$/i.test(port) &&
+        !/^(self|cpu|drop)$/i.test(type)
+      ) {
+        const key = `${mac}|${port.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ vlan, mac, port, type });
+        }
+      }
+      continue;
+    }
+
+    // Format 2: Cisco IOS Switch (2950/2960/3560)
+    // e.g. "  1    0011.2233.4455    DYNAMIC     Fa0/1" or "* 10  aabb.ccdd.eeff  DYNAMIC  Gi0/1"
+    const ios =
+      /^(?:\*\s*)?(\d{1,4}|All)\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})\s+(\S+)\s+(\S+)/i.exec(
+        line,
+      );
+    if (ios) {
+      const vlan = ios[1]!.toLowerCase() === 'all' ? null : Number(ios[1]!);
+      const mac = normalizeMac(ios[2]!);
+      const type = ios[3]!.toLowerCase();
+      const port = ios[4]!;
+      if (mac && !/^(cpu|drop|router|switch|none)$/i.test(port) && type !== 'static') {
+        const key = `${mac}|${port.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ vlan, mac, port, type });
+        }
+      }
+      continue;
+    }
+
+    // Format 3: Catalyst 1900 ("show mac-address-table")
+    // e.g. "0011.2233.4455   Ethernet 0/1   Dynamic   1" or "00-11-22-33-44-55  Ethernet 0/1  Dynamic"
+    const cat =
+      /^([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})\s+((?:Ethernet|FastEthernet|GigabitEthernet)\s*\d+\/\d+|AUI|A|B)\s+(\S+)(?:\s+(\d{1,4}))?/i.exec(
+        line,
+      );
+    if (cat) {
+      const mac = normalizeMac(cat[1]!);
+      const port = cat[2]!.replace(/\s+/g, ' ').trim();
+      const type = cat[3]!.toLowerCase();
+      const vlan = cat[4] ? Number(cat[4]) : null;
+      if (mac && type !== 'permanent' && type !== 'self') {
+        const key = `${mac}|${port.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ vlan, mac, port, type });
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+export function parseCiscoArpTable(text: string): Map<string, string> {
+  const macToIp = new Map<string, string>();
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // IOS: "Internet  192.168.1.10   2   aabb.ccdd.eeff  ARPA   GigabitEthernet0/0"
+    const ios =
+      /^Internet\s+(\d+\.\d+\.\d+\.\d+)\s+\S+\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})\s+ARPA/i.exec(
+        line,
+      );
+    if (ios) {
+      const mac = normalizeMac(ios[2]!);
+      if (mac) macToIp.set(mac, ios[1]!);
+      continue;
+    }
+
+    // Cisco SMB ("show arp"): "vlan 1   gi1   192.168.1.10   aa:bb:cc:dd:ee:ff   dynamic"
+    const smb =
+      /(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2})/i.exec(
+        line,
+      );
+    if (smb) {
+      const mac = normalizeMac(smb[2]!);
+      if (mac) macToIp.set(mac, smb[1]!);
+    }
+  }
+  return macToIp;
+}
+
+export function parseCiscoDhcpBindings(text: string): DhcpBindingEntry[] {
+  const out: DhcpBindingEntry[] = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('IP') || line.startsWith('Bindings')) continue;
+    // IOS: "192.168.1.10   01aa.bbcc.ddee.ff   Dec 17 2026 10:00 AM   Automatic  [hostname]"
+    // or  "192.168.1.10   aabb.ccdd.eeff      Infinite               Manual"
+    const m =
+      /^(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}(?:\.[0-9a-f]{2})?|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})\s+(.*)$/i.exec(
+        line,
+      );
+    if (!m) continue;
+    const ip = m[1]!;
+    const mac = normalizeMac(m[2]!);
+    if (!mac) continue;
+    const rest = m[3] ?? '';
+    const hostMatch = /(?:\bAutomatic|\bManual|\bActive)\s+([A-Za-z0-9._-]{2,63})\s*$/i.exec(rest);
+    out.push({ ip, mac, hostname: hostMatch?.[1] ?? null });
+  }
+  return out;
+}
+
+export function parseLldpNeighbors(text: string): CdpNeighborDTO[] {
+  const res: CdpNeighborDTO[] = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('-') || /^Port\s+/i.test(line) || /^System\s+/i.test(line)) {
+      continue;
+    }
+    // Cisco SMB: "gi25   00:11:22:33:44:55   Gi0/0   Routeur-1921   R   120"
+    const m = /^((?:gi|fa|te|ge)\d+(?:\/\d+)*)\s+(\S+)\s+(\S+)\s+(\S+)/i.exec(line);
+    if (m) {
+      const local = m[1]!;
+      const devId = m[2]!;
+      const remote = m[3]!;
+      const sysName = m[4]!;
+      const device = sysName && sysName !== '--' ? sysName : devId;
+      res.push({
+        device,
+        local,
+        platform: 'LLDP',
+        remote,
+      });
+    }
+  }
+  return res;
+}
+
 export async function fetchDeviceOverview(
   session: CiscoSession,
   deviceId: string,

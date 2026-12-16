@@ -125,6 +125,36 @@ export const AuthLoginSchema = z.object({
   password: z.string().min(1, 'Mot de passe requis.').max(128),
 });
 
+export const EndpointIconSchema = z.enum([
+  'pc',
+  'laptop',
+  'phone',
+  'tablet',
+  'server',
+  'printer',
+  'camera',
+  'wifi',
+  'tv',
+  'iot',
+  'router',
+  'switch',
+  'unknown',
+]);
+
+export type EndpointIcon = z.infer<typeof EndpointIconSchema>;
+
+export const MAC_INPUT_REGEX = /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$|^([0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}$/;
+
+export const EndpointAliasUpsertSchema = z.object({
+  mac: z
+    .string()
+    .trim()
+    .regex(MAC_INPUT_REGEX, 'Adresse MAC invalide (ex. aa:bb:cc:dd:ee:ff).'),
+  label: z.string().trim().max(60, 'Nom trop long (60 car. max).').default(''),
+  icon: EndpointIconSchema.default('unknown'),
+  notes: z.string().trim().max(120, 'Notes trop longues (120 car. max).').default(''),
+});
+
 export interface DevicePublicDTO {
   id: string;
   name: string;
@@ -304,4 +334,76 @@ export interface AuthStatusDTO {
   listenHost: string;
   port: number;
   lanAddresses: string[];
+}
+
+export interface EndpointAliasDTO {
+  mac: string;
+  label: string;
+  icon: EndpointIcon;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface TopologyEndpointDTO {
+  mac: string;
+  ip: string | null;
+  hostname: string | null;
+  customLabel: string | null;
+  notes: string;
+  displayName: string;
+  vendor: string | null;
+  icon: EndpointIcon;
+  vlan: number | null;
+  source: 'mac' | 'arp' | 'cdp' | 'lldp';
+  linkedDeviceId: string | null;
+  neighborInfo?: {
+    device: string;
+    platform: string;
+    remotePort: string;
+  };
+}
+
+export interface TopologyPortDTO {
+  name: string;
+  short: string;
+  label: string;
+  state: InterfaceVisualState;
+  stateText: string;
+  ip: string | null;
+  vlan: number | null;
+  description: string;
+  mediaKind: InterfaceMediaKind;
+  hardware?: string;
+  isUplink: boolean;
+  endpoints: TopologyEndpointDTO[];
+}
+
+export interface TopologyNodeDTO {
+  deviceId: string;
+  name: string;
+  hostname: string;
+  kind: z.infer<typeof DeviceKindSchema>;
+  role: 'router' | 'switch';
+  model: string;
+  version: string;
+  mgmtIp: string | null;
+  reachable: boolean;
+  error: string | null;
+  ports: TopologyPortDTO[];
+  uplinkDeviceId: string | null;
+  uplinkPort: string | null;
+  parentPort: string | null;
+}
+
+export interface NetworkTopologyDTO {
+  fetchedAt: string;
+  demoMode: boolean;
+  nodes: TopologyNodeDTO[];
+  summary: {
+    managedDevices: number;
+    reachableDevices: number;
+    activePorts: number;
+    totalPorts: number;
+    connectedEndpoints: number;
+  };
 }
