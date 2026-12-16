@@ -1,0 +1,29 @@
+=====================================================================
+   GESTIONNAIRE RÉSEAU V2
+   Administration visuelle d'équipements Cisco (1921, Catalyst 1900, IOS)
+=====================================================================
+
+INSTALLATION SUR WINDOWS 11 (1 clic)
+------------------------------------
+1. Copiez ce dossier « GestionnaireReseauV2 » dans « Documents »
+   (ne pas le lancer depuis un fichier .zip ni depuis Program Files).
+
+2. Double-cliquez sur  INSTALLER.bat
+   - Si Windows SmartScreen apparaît : « Informations complémentaires »
+     puis « Exécuter quand même ».
+   - Node.js LTS et les composants sont installés automatiquement.
+   - À la question du démarrage avec Windows, répondez O (oui) afin
+     que les sauvegardes quotidiennes tournent 24h/24.
+
+3. L'application s'ouvre sur http://localhost:8765.
+   Ensuite utilisez l'icône « Gestionnaire Réseau V2 » sur le Bureau.
+
+NOUVEAUTÉS V2
+-------------
+- Façade switch fidèle : ports 1–12 en haut, 13–24 en bas, 25 (haut)
+  et 26 (bas) Gigabit RJ-45, 27 et 28 en SFP + face arrière Cisco 1921.
+- Parc d'appareils évolutif (ajout / suppression d'autres Cisco IOS).
+- Sauvegardes avec comparateur visuel (Diff) et restauration en 1 clic.
+- Compatibilité SSH legacy pour Cisco 1921 IOS 15.x.
+- Option d'accès réseau local (LAN) protégée par mot de passe.
+- Base SQLite transactionnelle + mots de passe chiffrés DPAPI Windows.

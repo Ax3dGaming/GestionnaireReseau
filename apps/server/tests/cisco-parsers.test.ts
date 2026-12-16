@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseCat1900Interfaces,
+  parseCat1900VlanMembership,
+  parseCat1900Vlans,
+  parseCdpNeighbors,
+  parseCiscoPing,
+  parseCiscoTraceroute,
+  parseIosVlanBrief,
+  parseIpInterfaceBrief,
+  parseVersion,
+} from '../src/infrastructure/cisco/cisco-parsers.js';
+
+describe('Cisco CLI output parsers', () => {
+  it('parses Cisco 1921 version and ip interface brief', () => {
+    const ver = parseVersion(
+      `Cisco IOS Software, C1900 Software (C1900-UNIVERSALK9-M), Version 15.1(4)M12a, RELEASE SOFTWARE\nRouteur uptime is 2 days, 4 hours, 10 minutes\nCisco CISCO1921/K9 (revision 1.0) with 487424K/36864K bytes of memory.`,
+      'ios_router',
+    );
+    expect(ver.model).toBe('CISCO1921/K9');
+    expect(ver.version).toBe('15.1(4)M12a');
+    expect(ver.uptime).toContain('2 jours');
+
+    const ifs = parseIpInterfaceBrief(
+      `Interface                  IP-Address      OK? Method Status                Protocol\n` +
+        `GigabitEthernet0/0         192.168.1.1     YES manual up                    up\n` +
+        `GigabitEthernet0/1         unassigned      YES unset  administratively down down\n` +
+        `Loopback0                  10.0.0.1        YES manual up                    up`,
+    );
+    expect(ifs).toHaveLength(3);
+    expect(ifs[0]?.state).toBe('up');
+    expect(ifs[0]?.mediaKind).toBe('gigabit');
+    expect(ifs[1]?.state).toBe('disabled');
+    expect(ifs[2]?.physical).toBe(false);
+  });
+
+  it('parses 28-port switch interfaces including Gigabit 25/26 and SFP 27/28', () => {
+    const raw = [
+      'Ethernet 0/1 is Enabled',
+      '  Hardware is Built-in 10Base-T',
+      '  Link is up',
+      '  Description: PC-Admin',
+      '  STP State: Forwarding',
+      '',
+      'GigabitEthernet 0/25 is Enabled',
+      '  Hardware is Built-in 1000Base-T',
+      '  Link is up',
+      '  Description: Uplink Routeur',
+      '',
+      'GigabitEthernet 0/27 is Disabled',
+      '  Hardware is Built-in SFP 1000Base-SX',
+      '  Link is down',
+    ].join('\n');
+
+    const ifs = parseCat1900Interfaces(raw);
+    expect(ifs).toHaveLength(3);
+    expect(ifs[0]).toMatchObject({ label: '1', state: 'up', mediaKind: 'copper', description: 'PC-Admin' });
+    expect(ifs[1]).toMatchObject({ label: '25', state: 'up', mediaKind: 'gigabit' });
+    expect(ifs[2]).toMatchObject({ label: '27', state: 'disabled', mediaKind: 'sfp' });
+  });
+
+  it('parses Catalyst 1900 and IOS VLAN outputs, ping, traceroute, and CDP', () => {
+    const vlans1900 = parseCat1900Vlans('1 default Enabled\n10 Bureaux Enabled\n1002 fddi-default Enabled');
+    expect(vlans1900).toEqual([
+      { id: 1, name: 'default' },
+      { id: 10, name: 'Bureaux' },
+    ]);
+
+    const mem = parseCat1900VlanMembership('1   1   Static\n5   10  Static\nA   1   Static');
+    expect(mem.get('5')).toBe(10);
+
+    const iosVlans = parseIosVlanBrief(
+      '1    default                          active    Fa0/1, Fa0/2\n' +
+        '                                                Fa0/3\n' +
+        '20   Cameras                          active    Fa0/4',
+    );
+    expect(iosVlans.vlans).toHaveLength(2);
+    expect(iosVlans.portVlan.get('Fa0/3')).toBe(1);
+    expect(iosVlans.portVlan.get('Fa0/4')).toBe(20);
+
+    const ping = parseCiscoPing(
+      'Sending 5, 100-byte ICMP Echos to 8.8.8.8, timeout is 2 seconds:\n!!!!!\nSuccess rate is 100 percent (5/5), round-trip min/avg/max = 1/3/5 ms',
+    );
+    expect(ping).toMatchObject({ ok: true, percent: 100, received: 5, sent: 5, avgMs: 3 });
+
+    const trace = parseCiscoTraceroute(
+      '  1 192.168.1.1 2 msec 1 msec 1 msec\n  2 8.8.8.8 11 msec 9 msec 10 msec',
+      '8.8.8.8',
+    );
+    expect(trace.reached).toBe(true);
+    expect(trace.hops).toHaveLength(2);
+
+    const cdp = parseCdpNeighbors(
+      'Device ID        Local Intrfce     Holdtme    Capability  Platform  Port ID\n' +
+        'Switch-1900      Gig 0/0          145              S I       WS-C1924  Gig 0/25',
+    );
+    expect(cdp).toHaveLength(1);
+    expect(cdp[0]?.device).toBe('Switch-1900');
+  });
+});

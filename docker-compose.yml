@@ -1,0 +1,16 @@
+services:
+  gestionnaire-reseau:
+    build: .
+    container_name: gestionnaire-reseau-v2
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      NODE_ENV: production
+      GR_HOST: 0.0.0.0
+      GR_PORT: 8765
+      GR_DATA_DIR: /app/donnees
+      GR_OPEN_BROWSER: "false"
+      GR_LOG_LEVEL: info
+    volumes:
+      - ./donnees:/app/donnees

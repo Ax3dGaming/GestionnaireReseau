@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+donnees/
+.env
+.env.local
+*.log
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

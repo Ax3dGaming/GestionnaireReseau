@@ -1,0 +1,471 @@
+import {
+  isVirtualInterface,
+  shortenInterfaceName,
+  type CdpNeighborDTO,
+  type DeviceKind,
+  type DeviceOverviewDTO,
+  type InterfaceInfoDTO,
+  type InterfaceMediaKind,
+  type InterfaceVisualState,
+  type PingResultDTO,
+  type TracerouteHopDTO,
+  type VlanInfoDTO,
+} from '@gr/shared';
+import type { CiscoSession } from './cisco-session.js';
+
+export function formatFrenchUptime(raw: string): string {
+  let s = raw.trim();
+  const replacements: ReadonlyArray<readonly [RegExp, string]> = [
+    [/\byears\b/g, 'ans'],
+    [/\byear\b/g, 'an'],
+    [/\bweeks\b/g, 'semaines'],
+    [/\bweek\b/g, 'semaine'],
+    [/\bdays\b/g, 'jours'],
+    [/\bday\b/g, 'jour'],
+    [/\bhours\b/g, 'heures'],
+    [/\bhour\b/g, 'heure'],
+    [/\bminutes\b/g, 'minutes'],
+    [/\bminute\b/g, 'minute'],
+    [/\bseconds\b/g, 'secondes'],
+    [/\bsecond\b/g, 'seconde'],
+    [/(\d+)jour\(s\)/g, '$1 j'],
+    [/(\d+)day\(s\)/g, '$1 j'],
+    [/(\d+)hour\(s\)/g, '$1 h'],
+    [/(\d+)minute\(s\)/g, '$1 min'],
+    [/\s*(\d+)second\(s\)/g, ''],
+  ];
+  for (const [re, rep] of replacements) {
+    s = s.replace(re, rep);
+  }
+  return s.trim();
+}
+
+export function resolveInterfaceState(
+  adminUp: boolean,
+  linkUp: boolean,
+): { state: InterfaceVisualState; stateText: string } {
+  if (!adminUp) {
+    return { state: 'disabled', stateText: 'Désactivé' };
+  }
+  if (linkUp) {
+    return { state: 'up', stateText: 'Connecté' };
+  }
+  return { state: 'down', stateText: 'Pas de câble / pas de signal' };
+}
+
+function detectMediaKind(
+  name: string,
+  short: string,
+  hardware = '',
+  physical = true,
+): InterfaceMediaKind {
+  if (!physical) {
+    return 'virtual';
+  }
+  const hwLow = hardware.toLowerCase();
+  const nameLow = name.toLowerCase();
+  if (hwLow.includes('sfp') || hwLow.includes('1000base-sx') || hwLow.includes('fiber') || nameLow.includes('sfp')) {
+    return 'sfp';
+  }
+  if (hwLow.includes('aui')) {
+    return 'aui';
+  }
+  if (short.startsWith('Gi') || short.startsWith('Te') || hwLow.includes('1000base')) {
+    return 'gigabit';
+  }
+  return 'copper';
+}
+
+export function parseVersion(
+  text: string,
+  kind: DeviceKind,
+): { model: string; version: string; uptime: string } {
+  const info = { model: '', version: '', uptime: '' };
+  const upMatch = /uptime is ([^\n]+)/.exec(text);
+  if (upMatch?.[1]) {
+    info.uptime = formatFrenchUptime(upMatch[1]);
+  }
+  const verMatch = /Version\s+([^\s,]+)/.exec(text);
+  if (verMatch?.[1]) {
+    info.version = verMatch[1];
+  }
+  if (kind === 'cat1900') {
+    const modelMatch = /(Catalyst \d{4}[^\n,]*)/.exec(text);
+    info.model = modelMatch?.[1]?.trim() || 'Catalyst 1900';
+  } else {
+    const modelMatch = /^[Cc]isco (\S+) \(.+\) (?:processor|with)/m.exec(text);
+    if (modelMatch?.[1]) {
+      info.model = modelMatch[1];
+    }
+  }
+  return info;
+}
+
+export function parseIpInterfaceBrief(text: string): InterfaceInfoDTO[] {
+  const out: InterfaceInfoDTO[] = [];
+  for (const line of text.split('\n')) {
+    const m =
+      /^(\S+)\s+(\S+)\s+(YES|NO)\s+(\S+)\s+(administratively down|up|down|deleted)\s+(up|down)\s*$/.exec(
+        line.trim(),
+      );
+    if (!m) {
+      continue;
+    }
+    const [, name = '', ip = '', , method = '', status = '', protocol = ''] = m;
+    const short = shortenInterfaceName(name);
+    const physical = !isVirtualInterface(short);
+    const adminUp = status !== 'administratively down';
+    const linkUp = status === 'up';
+    const { state, stateText } = resolveInterfaceState(adminUp, linkUp);
+
+    out.push({
+      name,
+      short,
+      label: short,
+      physical,
+      adminUp,
+      linkUp,
+      state,
+      stateText,
+      ip: ip === 'unassigned' ? null : ip,
+      method,
+      protocol,
+      description: '',
+      vlan: null,
+      mediaKind: detectMediaKind(name, short, '', physical),
+    });
+  }
+  return out;
+}
+
+export function parseInterfaceDescriptions(text: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of text.split('\n')) {
+    const m = /^(\S+)\s+(admin down|up|down|deleted)\s+(up|down)\s?(.*)$/.exec(line.trimEnd());
+    if (m?.[1]) {
+      map.set(m[1], (m[4] ?? '').trim());
+    }
+  }
+  return map;
+}
+
+export function parseCat1900Interfaces(text: string): InterfaceInfoDTO[] {
+  const out: InterfaceInfoDTO[] = [];
+  const blocks = ('\n' + text).split(
+    /\n(?=[ \t]*(?:Ethernet|FastEthernet|GigabitEthernet)\s*\d+\/\d+\s+is\s)/,
+  );
+  for (const block of blocks) {
+    const m = /^\s*(Ethernet|FastEthernet|GigabitEthernet)\s*(\d+)\/(\d+)\s+is\s+([\w-]+)/.exec(
+      block,
+    );
+    if (!m) {
+      continue;
+    }
+    const typ = m[1]!;
+    const slot = m[2]!;
+    const num = Number(m[3]!);
+    const rawStatus = m[4]!;
+    const statusLow = rawStatus.toLowerCase();
+
+    const adminUp = !statusLow.startsWith('disabled') && !statusLow.startsWith('administratively');
+    let linkUp = adminUp && !statusLow.includes('suspend') && !statusLow.includes('linkbeat');
+    const linkMatch = /Link\s+(?:is\s+)?(up|down)/i.exec(block);
+    if (linkMatch?.[1] && adminUp) {
+      linkUp = linkMatch[1].toLowerCase() === 'up';
+    }
+
+    const hwMatch = /Hardware is ([^\n]+)/.exec(block);
+    const hardware = hwMatch?.[1]?.trim() ?? '';
+    const descMatch = /(?:Description|Port name)\s*:[ \t]*([^\n]*)/.exec(block);
+    const description = descMatch?.[1]?.trim().replace(/^"|"$/g, '') ?? '';
+    const stpMatch = /STP State:\s*(\w+)/.exec(block);
+    const stp = stpMatch?.[1] ?? '';
+
+    const name = `${typ} ${slot}/${num}`;
+    let label: string;
+    if (typ === 'GigabitEthernet') {
+      label = String(num);
+    } else if (typ === 'FastEthernet') {
+      label = num === 26 ? 'A' : num === 27 ? 'B' : `F${num}`;
+    } else if (num === 25 && hardware.includes('AUI')) {
+      label = 'AUI';
+    } else {
+      label = String(num);
+    }
+
+    const { state, stateText } = resolveInterfaceState(adminUp, linkUp);
+    const mediaKind = detectMediaKind(name, shortenInterfaceName(name), hardware, true);
+
+    out.push({
+      name,
+      short: name,
+      label,
+      physical: true,
+      adminUp,
+      linkUp,
+      state,
+      stateText,
+      rawStatus,
+      stp,
+      ip: null,
+      description,
+      vlan: 1,
+      mediaKind,
+      hardware,
+    });
+  }
+  return out;
+}
+
+export function parseCat1900Ip(text: string): { ip: string; mask: string; gateway: string } {
+  const grab = (label: string): string => {
+    const m = new RegExp(`${label}\\s*:\\s*(\\S+)`, 'i').exec(text);
+    return m?.[1] ?? '';
+  };
+  return {
+    ip: grab('IP address'),
+    mask: grab('Subnet mask'),
+    gateway: grab('Default gateway'),
+  };
+}
+
+export function parseCat1900VlanMembership(text: string): Map<string, number> {
+  const res = new Map<string, number>();
+  const re = /(?<!\S)(\d{1,2}|AUI|A|B)\s+(\d+(?:,\d+)*)\s+(Static|Dynamic)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const port = match[1]!;
+    const firstVlan = Number(match[2]!.split(',')[0]);
+    if (Number.isInteger(firstVlan)) {
+      res.set(port, firstVlan);
+    }
+  }
+  return res;
+}
+
+export function parseCat1900Vlans(text: string): VlanInfoDTO[] {
+  const vlans: VlanInfoDTO[] = [];
+  const re = /^\s*(\d{1,4})\s+(\S+)\s+(Enabled|Suspended|Active|Operational)/gm;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const id = Number(match[1]!);
+    if (id >= 1002 && id <= 1005) {
+      continue;
+    }
+    vlans.push({ id, name: match[2]!.replace(/^"|"$/g, '') });
+  }
+  return vlans;
+}
+
+export function parseIosVlanBrief(
+  text: string,
+): { vlans: VlanInfoDTO[]; portVlan: Map<string, number> } {
+  const vlans: VlanInfoDTO[] = [];
+  const portVlan = new Map<string, number>();
+  let currentVlan: number | null = null;
+
+  for (const line of text.split('\n')) {
+    const m = /^(\d{1,4})\s+(\S+)\s+(active|act\/unsup|act\/lshut|suspend\S*|sus\/lshut)\s*(.*)$/.exec(
+      line,
+    );
+    let portsText = '';
+    if (m) {
+      const id = Number(m[1]!);
+      if (id >= 1002 && id <= 1005) {
+        currentVlan = null;
+        continue;
+      }
+      currentVlan = id;
+      vlans.push({ id, name: m[2]! });
+      portsText = m[4] ?? '';
+    } else if (currentVlan !== null && /^\s{20,}\S/.test(line)) {
+      portsText = line.trim();
+    } else {
+      continue;
+    }
+
+    for (const part of portsText.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed && currentVlan !== null) {
+        portVlan.set(trimmed, currentVlan);
+      }
+    }
+  }
+
+  return { vlans, portVlan };
+}
+
+export function parseCiscoPing(text: string): PingResultDTO {
+  const rateMatch = /Success rate is (\d+) percent \((\d+)\/(\d+)\)/.exec(text);
+  const patMatch = /seconds:\s*\n?([!.UQM?&]+)/.exec(text);
+  const rttMatch = /min\/avg\/max = [\d.]+\/([\d.]+)\//.exec(text);
+  if (!rateMatch) {
+    return {
+      ok: false,
+      percent: 0,
+      received: 0,
+      sent: 0,
+      pattern: '',
+      avgMs: null,
+      output: text,
+    };
+  }
+  const percent = Number(rateMatch[1]!);
+  return {
+    ok: percent > 0,
+    percent,
+    received: Number(rateMatch[2]!),
+    sent: Number(rateMatch[3]!),
+    pattern: patMatch?.[1] ?? '',
+    avgMs: rttMatch?.[1] ? Number(rttMatch[1]) : null,
+    output: text,
+  };
+}
+
+export function parseCiscoTraceroute(text: string, target: string): {
+  hops: TracerouteHopDTO[];
+  reached: boolean;
+} {
+  const hops: TracerouteHopDTO[] = [];
+  const re = /^\s*(\d+)\s+(.*)$/gm;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const rest = match[2] ?? '';
+    const ipMatch = /(\d+\.\d+\.\d+\.\d+)/.exec(rest);
+    const msMatch = /(\d+)\s*msec/.exec(rest);
+    hops.push({
+      hop: Number(match[1]!),
+      ip: ipMatch?.[1] ?? null,
+      ms: msMatch?.[1] ? Number(msMatch[1]) : null,
+    });
+  }
+  return {
+    hops,
+    reached: hops.some((h) => h.ip === target),
+  };
+}
+
+export function parseCdpNeighbors(text: string): CdpNeighborDTO[] {
+  const res: CdpNeighborDTO[] = [];
+  const lines = text.split('\n');
+  const startIdx = lines.findIndex((line) => line.startsWith('Device ID'));
+  if (startIdx < 0) {
+    return res;
+  }
+
+  let pending: string | null = null;
+  for (const line of lines.slice(startIdx + 1)) {
+    if (!line.trim() || line.startsWith('Total')) {
+      continue;
+    }
+    const parts = line.trim().split(/\s{2,}/);
+    if (parts.length === 1 && !line.startsWith(' ')) {
+      pending = parts[0]!;
+      continue;
+    }
+    const combined = pending ? [pending, ...parts] : parts;
+    pending = null;
+    if (combined.length >= 4) {
+      res.push({
+        device: combined[0]!,
+        local: combined[1]!,
+        platform: combined[combined.length - 2]!,
+        remote: combined[combined.length - 1]!,
+      });
+    }
+  }
+  return res;
+}
+
+export async function fetchDeviceOverview(
+  session: CiscoSession,
+  deviceId: string,
+  kind: DeviceKind,
+): Promise<DeviceOverviewDTO> {
+  await session.ensureEnable();
+  const ver = parseVersion(await session.run('show version', 20000), kind);
+  const hostname = session.hostname || '(sans nom)';
+
+  let interfaces: InterfaceInfoDTO[] = [];
+  let vlans: VlanInfoDTO[] = [];
+  let mgmtIp: string | null = null;
+  let mgmtMask: string | undefined;
+  let gateway: string | undefined;
+
+  if (kind === 'cat1900') {
+    interfaces = parseCat1900Interfaces(await session.run('show interface', 60000));
+    const ipInfo = parseCat1900Ip(await session.run('show ip', 20000));
+    mgmtIp = ipInfo.ip || null;
+    mgmtMask = ipInfo.mask || undefined;
+    gateway = ipInfo.gateway || undefined;
+    try {
+      const membership = parseCat1900VlanMembership(
+        await session.run('show vlan-membership', 20000),
+      );
+      for (const iface of interfaces) {
+        const assigned = membership.get(iface.label);
+        if (assigned !== undefined) {
+          iface.vlan = assigned;
+        }
+      }
+      vlans = parseCat1900Vlans(await session.run('show vlan', 20000));
+    } catch {
+      vlans = [];
+    }
+  } else {
+    interfaces = parseIpInterfaceBrief(await session.run('show ip interface brief', 30000));
+    try {
+      const descMap = parseInterfaceDescriptions(
+        await session.run('show interfaces description', 30000),
+      );
+      for (const iface of interfaces) {
+        const desc = descMap.get(iface.short);
+        if (desc !== undefined) {
+          iface.description = desc;
+        }
+      }
+    } catch {
+      // Optional descriptions
+    }
+
+    if (kind === 'ios_switch') {
+      try {
+        const parsedVlan = parseIosVlanBrief(await session.run('show vlan brief', 30000));
+        vlans = parsedVlan.vlans;
+        for (const iface of interfaces) {
+          if (iface.physical) {
+            iface.vlan = parsedVlan.portVlan.get(iface.short) ?? 1;
+          }
+        }
+      } catch {
+        vlans = [];
+      }
+      const vl1 = interfaces.find((i) => i.short === 'Vl1');
+      mgmtIp = vl1?.ip ?? null;
+    }
+  }
+
+  const physical = interfaces.filter((i) => i.physical);
+  const summary = {
+    up: physical.filter((i) => i.state === 'up').length,
+    down: physical.filter((i) => i.state === 'down').length,
+    disabled: physical.filter((i) => i.state === 'disabled').length,
+    total: physical.length,
+  };
+
+  return {
+    deviceId,
+    hostname,
+    kind,
+    model: ver.model,
+    version: ver.version,
+    uptime: ver.uptime,
+    mgmtIp,
+    mgmtMask,
+    gateway,
+    vlans,
+    interfaces,
+    summary,
+    fetchedAt: new Date().toLocaleTimeString('fr-FR', { hour12: false }),
+  };
+}

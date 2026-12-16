@@ -1,0 +1,290 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createServer, type ServerBundle } from '../src/api/server.js';
+import { loadConfig } from '../src/config/env.js';
+import { resetSimDevices } from '../src/infrastructure/cisco/simulator-transport.js';
+
+let bundle: ServerBundle;
+let tempDir: string;
+let csrfToken: string;
+let cookieHeader: string;
+
+function extractCookies(setCookie: string | string[] | undefined): Record<string, string> {
+  const list = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  const map: Record<string, string> = {};
+  for (const raw of list) {
+    const first = raw.split(';')[0] ?? '';
+    const eq = first.indexOf('=');
+    if (eq > 0) {
+      map[first.slice(0, eq).trim()] = first.slice(eq + 1).trim();
+    }
+  }
+  return map;
+}
+
+beforeEach(async () => {
+  resetSimDevices();
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gr-v2-api-'));
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    GR_HOST: '127.0.0.1',
+    GR_PORT: '0',
+    GR_DATA_DIR: tempDir,
+    GR_USE_DPAPI: 'false',
+  });
+  bundle = await createServer(config);
+
+  const authRes = await bundle.app.inject({ method: 'GET', url: '/api/auth/status' });
+  const body = authRes.json() as { csrfToken: string };
+  const cookies = extractCookies(authRes.headers['set-cookie']);
+  csrfToken = cookies.gr_csrf ?? body.csrfToken;
+  cookieHeader = `gr_csrf=${csrfToken}`;
+});
+
+afterEach(async () => {
+  await bundle.stopBackgroundTasks();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+function mutatingHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    cookie: cookieHeader,
+    'x-csrf-token': csrfToken,
+    'content-type': 'application/json',
+    ...extra,
+  };
+}
+
+describe('OWASP security hardening', () => {
+  it('sets security headers and rejects DNS rebinding Host headers', async () => {
+    const okRes = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: { host: 'localhost:8765' },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(okRes.headers['x-frame-options']).toBe('DENY');
+    expect(okRes.headers['content-security-policy']).toContain("default-src 'self'");
+
+    const rebindRes = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: { host: 'evil.attacker.example:8765' },
+    });
+    expect(rebindRes.statusCode).toBe(403);
+  });
+
+  it('blocks mutating requests without a valid CSRF token', async () => {
+    const res = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices/router/backup',
+      payload: {},
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('enforces LAN password authentication when LAN mode is enabled', async () => {
+    // Enabling LAN access without password must fail
+    const badEnable = await bundle.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      headers: mutatingHeaders(),
+      payload: { lanAccessEnabled: true },
+    });
+    expect(badEnable.statusCode).toBe(400);
+
+    // Enable LAN access with valid password
+    const enableRes = await bundle.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      headers: mutatingHeaders(),
+      payload: { lanAccessEnabled: true, lanPassword: 'MonPasswordLan2026!' },
+    });
+    expect(enableRes.statusCode).toBe(200);
+
+    // Unauthenticated client (without gr_session cookie) is rejected with 401
+    const unauthState = await bundle.app.inject({ method: 'GET', url: '/api/state' });
+    expect(unauthState.statusCode).toBe(401);
+
+    // Wrong password rejected
+    const badLogin = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { password: 'wrong' },
+    });
+    expect(badLogin.statusCode).toBe(401);
+
+    // Correct password issues HttpOnly session cookie
+    const goodLogin = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { password: 'MonPasswordLan2026!' },
+    });
+    expect(goodLogin.statusCode).toBe(200);
+    const loginCookies = extractCookies(goodLogin.headers['set-cookie']);
+    expect(loginCookies.gr_session).toBeTruthy();
+
+    const authState = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/state',
+      headers: { cookie: `gr_session=${loginCookies.gr_session}` },
+    });
+    expect(authState.statusCode).toBe(200);
+  });
+});
+
+describe('Fleet, simulator overview, actions, terminal, backups, diff, restore & diagnostic', () => {
+  it('returns 28-port switch overview (1-24 + Gigabit 25/26 + SFP 27/28) and Cisco 1921 overview', async () => {
+    const swRes = await bundle.app.inject({ method: 'GET', url: '/api/devices/switch/overview' });
+    expect(swRes.statusCode).toBe(200);
+    const sw = swRes.json().data;
+    expect(sw.interfaces).toHaveLength(28);
+    expect(sw.interfaces.find((i: { label: string }) => i.label === '25')?.mediaKind).toBe('gigabit');
+    expect(sw.interfaces.find((i: { label: string }) => i.label === '26')?.mediaKind).toBe('gigabit');
+    expect(sw.interfaces.find((i: { label: string }) => i.label === '27')?.mediaKind).toBe('sfp');
+    expect(sw.interfaces.find((i: { label: string }) => i.label === '28')?.mediaKind).toBe('sfp');
+
+    const rtRes = await bundle.app.inject({ method: 'GET', url: '/api/devices/router/overview' });
+    expect(rtRes.statusCode).toBe(200);
+    expect(rtRes.json().data.model).toBe('CISCO1921/K9');
+  });
+
+  it('supports adding/updating/deleting devices dynamically', async () => {
+    const createRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices',
+      headers: mutatingHeaders(),
+      payload: {
+        name: 'Switch Salle 2',
+        type: 'ios_switch',
+        chassisLayout: 'switch_24_2g_2sfp',
+        method: 'telnet',
+        host: '192.168.1.3',
+        port: 23,
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const newId = createRes.json().data.id as string;
+
+    const patchRes = await bundle.app.inject({
+      method: 'PATCH',
+      url: `/api/devices/${newId}`,
+      headers: mutatingHeaders(),
+      payload: { name: 'Switch Salle 2 Rename' },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json().data.name).toBe('Switch Salle 2 Rename');
+
+    const delRes = await bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/devices/${newId}`,
+      headers: mutatingHeaders(),
+    });
+    expect(delRes.statusCode).toBe(200);
+  });
+
+  it('previews and executes quick actions, guards dangerous terminal commands, and logs to journal', async () => {
+    const prevRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices/switch/action',
+      headers: mutatingHeaders(),
+      payload: { action: 'vlan_create', params: { vlan: 30, name: 'Invites' }, preview: true },
+    });
+    expect(prevRes.statusCode).toBe(200);
+    expect(prevRes.json().data.commands).toEqual(['vlan 30 name Invites']);
+
+    const execRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices/switch/action',
+      headers: mutatingHeaders(),
+      payload: { action: 'vlan_create', params: { vlan: 30, name: 'Invites' }, preview: false },
+    });
+    expect(execRes.statusCode).toBe(200);
+    expect(execRes.json().data.errors).toEqual([]);
+
+    const dangerRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices/router/command',
+      headers: mutatingHeaders(),
+      payload: { command: 'erase startup-config', confirmed: false },
+    });
+    expect(dangerRes.statusCode).toBe(200);
+    expect(dangerRes.json().needsConfirm).toBe(true);
+
+    const journalRes = await bundle.app.inject({ method: 'GET', url: '/api/journal?page=1&pageSize=10' });
+    expect(journalRes.statusCode).toBe(200);
+    expect(journalRes.json().data.total).toBeGreaterThanOrEqual(1);
+  });
+
+  it('creates backups, computes line diffs, previews restore, and restores configuration in 1 click', async () => {
+    // 1. Create initial backup (hostname = Routeur-1921)
+    const b1Res = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices/router/backup',
+      headers: mutatingHeaders(),
+      payload: {},
+    });
+    expect(b1Res.statusCode).toBe(201);
+    const b1Id = b1Res.json().data.id as number;
+
+    // 2. Rename router to Routeur-Modifie
+    const renameRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices/router/action',
+      headers: mutatingHeaders(),
+      payload: { action: 'basic', params: { hostname: 'Routeur-Modifie' }, preview: false },
+    });
+    expect(renameRes.statusCode).toBe(200);
+
+    // 3. Diff backup #1 against live running-config
+    const diffRes = await bundle.app.inject({
+      method: 'GET',
+      url: `/api/backups/diff?leftId=${b1Id}&againstRunning=true`,
+    });
+    expect(diffRes.statusCode).toBe(200);
+    const diffData = diffRes.json().data;
+    expect(diffData.diff.stats.added).toBeGreaterThan(0);
+    expect(diffData.diff.stats.removed).toBeGreaterThan(0);
+
+    // 4. Preview 1-click restore of backup #1
+    const previewRes = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/backups/${b1Id}/restore`,
+      headers: mutatingHeaders(),
+      payload: { preview: true, confirmed: false, backupBeforeRestore: true },
+    });
+    expect(previewRes.statusCode).toBe(200);
+    expect(previewRes.json().data.commands).toContain('hostname Routeur-1921');
+
+    // 5. Execute 1-click restore with automatic safety backup
+    const restoreRes = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/backups/${b1Id}/restore`,
+      headers: mutatingHeaders(),
+      payload: { preview: false, confirmed: true, backupBeforeRestore: true },
+    });
+    expect(restoreRes.statusCode).toBe(200);
+    expect(restoreRes.json().data.errors).toEqual([]);
+    expect(restoreRes.json().data.safetyBackup).toBeTruthy();
+
+    // 6. Verify hostname is back to Routeur-1921
+    const ovAfter = await bundle.app.inject({ method: 'GET', url: '/api/devices/router/overview' });
+    expect(ovAfter.json().data.hostname).toBe('Routeur-1921');
+  });
+
+  it('runs a full diagnostic across the fleet', async () => {
+    const diagRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/diagnostic',
+      headers: mutatingHeaders(),
+      payload: {},
+    });
+    expect(diagRes.statusCode).toBe(200);
+    const report = diagRes.json().data;
+    expect(report.overallStatus).toBe('ok');
+    expect(report.steps.length).toBeGreaterThanOrEqual(6);
+  });
+});

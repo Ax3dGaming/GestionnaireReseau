@@ -1,0 +1,211 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export interface Migration {
+  readonly version: number;
+  readonly name: string;
+  readonly up: string;
+  readonly down: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: '001_initial_schema',
+    up: `
+      CREATE TABLE IF NOT EXISTS app_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        demo_mode INTEGER NOT NULL DEFAULT 1,
+        auto_save INTEGER NOT NULL DEFAULT 1,
+        auto_backup INTEGER NOT NULL DEFAULT 1,
+        lan_access_enabled INTEGER NOT NULL DEFAULT 0,
+        lan_password_hash TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('ios_router', 'cat1900', 'ios_switch')),
+        chassis_layout TEXT NOT NULL DEFAULT 'generic',
+        method TEXT NOT NULL CHECK (method IN ('telnet', 'ssh', 'serial')),
+        host TEXT NOT NULL DEFAULT '',
+        port INTEGER NOT NULL DEFAULT 23,
+        com_port TEXT NOT NULL DEFAULT '',
+        baud INTEGER NOT NULL DEFAULT 9600,
+        username TEXT NOT NULL DEFAULT '',
+        password_enc TEXT NOT NULL DEFAULT '',
+        enable_password_enc TEXT NOT NULL DEFAULT '',
+        ssh_legacy_algorithms INTEGER NOT NULL DEFAULT 1,
+        position_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_devices_position ON devices (position_order ASC, id ASC);
+
+      CREATE TABLE IF NOT EXISTS backups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        filename TEXT NOT NULL UNIQUE,
+        file_path TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        is_auto INTEGER NOT NULL DEFAULT 0,
+        is_demo INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_backups_device_created ON backups (device_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_backups_created ON backups (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS journal_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 1,
+        message TEXT NOT NULL DEFAULT '',
+        commands_json TEXT NOT NULL DEFAULT '[]',
+        demo INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_journal_created ON journal_entries (created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_journal_device ON journal_entries (device_id);
+      CREATE INDEX IF NOT EXISTS idx_journal_ok ON journal_entries (ok);
+    `,
+    down: `
+      DROP TABLE IF EXISTS journal_entries;
+      DROP TABLE IF EXISTS backups;
+      DROP TABLE IF EXISTS devices;
+      DROP TABLE IF EXISTS app_settings;
+    `,
+  },
+  {
+    version: 2,
+    name: '002_seed_default_fleet',
+    up: `
+      INSERT OR IGNORE INTO app_settings (
+        id, demo_mode, auto_save, auto_backup, lan_access_enabled, lan_password_hash, updated_at
+      ) VALUES (
+        1, 1, 1, 1, 0, '', datetime('now')
+      );
+
+      INSERT OR IGNORE INTO devices (
+        id, name, type, chassis_layout, method, host, port, com_port, baud,
+        username, password_enc, enable_password_enc, ssh_legacy_algorithms, position_order,
+        created_at, updated_at
+      ) VALUES
+      (
+        'router',
+        'Routeur Cisco 1921',
+        'ios_router',
+        'cisco_1921',
+        'telnet',
+        '192.168.1.1',
+        23,
+        '',
+        9600,
+        '',
+        '',
+        '',
+        1,
+        0,
+        datetime('now'),
+        datetime('now')
+      ),
+      (
+        'switch',
+        'Switch Catalyst 1900',
+        'cat1900',
+        'switch_24_2g_2sfp',
+        'telnet',
+        '192.168.1.2',
+        23,
+        '',
+        9600,
+        '',
+        '',
+        '',
+        1,
+        1,
+        datetime('now'),
+        datetime('now')
+      );
+    `,
+    down: `
+      DELETE FROM devices WHERE id IN ('router', 'switch');
+      DELETE FROM app_settings WHERE id = 1;
+    `,
+  },
+];
+
+function ensureMigrationsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+}
+
+export function getAppliedVersions(db: DatabaseSync): number[] {
+  ensureMigrationsTable(db);
+  const rows = db.prepare('SELECT version FROM schema_migrations ORDER BY version ASC').all() as Array<{
+    version: number;
+  }>;
+  return rows.map((r) => Number(r.version));
+}
+
+export function migrateUp(db: DatabaseSync): number[] {
+  const applied = new Set(getAppliedVersions(db));
+  const newlyApplied: number[] = [];
+
+  for (const migration of MIGRATIONS) {
+    if (applied.has(migration.version)) {
+      continue;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(migration.up);
+      db.prepare(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, datetime('now'))",
+      ).run(migration.version, migration.name);
+      db.exec('COMMIT');
+      newlyApplied.push(migration.version);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  return newlyApplied;
+}
+
+export function migrateDown(db: DatabaseSync, targetVersion = 0): number[] {
+  const applied = getAppliedVersions(db).sort((a, b) => b - a);
+  const rolledBack: number[] = [];
+
+  for (const version of applied) {
+    if (version <= targetVersion) {
+      break;
+    }
+    const migration = MIGRATIONS.find((m) => m.version === version);
+    if (!migration) {
+      throw new Error(`Migration introuvable pour rollback : version ${version}`);
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(migration.down);
+      db.prepare('DELETE FROM schema_migrations WHERE version = ?').run(version);
+      db.exec('COMMIT');
+      rolledBack.push(version);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  return rolledBack;
+}

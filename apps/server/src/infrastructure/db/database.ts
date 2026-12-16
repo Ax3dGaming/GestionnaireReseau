@@ -1,0 +1,604 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import {
+  DEVICE_KINDS,
+  type ChassisLayout,
+  type ConnectionMethod,
+  type DeviceKind,
+  type DevicePublicDTO,
+  type JournalEntryDTO,
+  type PaginatedResult,
+} from '@gr/shared';
+import { ConflictError, NotFoundError } from '../../domain/errors.js';
+import type {
+  DecryptedDevice,
+  SecretVault,
+  StoredBackup,
+  StoredDevice,
+  StoredSettings,
+} from '../../domain/ports.js';
+import { migrateUp } from './migrations.js';
+
+interface DeviceRow {
+  id: string;
+  name: string;
+  type: DeviceKind;
+  chassis_layout: ChassisLayout;
+  method: ConnectionMethod;
+  host: string;
+  port: number;
+  com_port: string;
+  baud: number;
+  username: string;
+  password_enc: string;
+  enable_password_enc: string;
+  ssh_legacy_algorithms: number;
+  position_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SettingsRow {
+  demo_mode: number;
+  auto_save: number;
+  auto_backup: number;
+  lan_access_enabled: number;
+  lan_password_hash: string;
+  updated_at: string;
+}
+
+interface BackupRow {
+  id: number;
+  device_id: string;
+  device_name: string;
+  filename: string;
+  file_path: string;
+  size_bytes: number;
+  sha256: string;
+  is_auto: number;
+  is_demo: number;
+  created_at: string;
+}
+
+interface JournalRow {
+  id: number;
+  created_at: string;
+  device_id: string;
+  device_name: string;
+  title: string;
+  ok: number;
+  message: string;
+  commands_json: string;
+  demo: number;
+}
+
+function mapDeviceRow(row: DeviceRow): StoredDevice {
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    chassisLayout: row.chassis_layout,
+    method: row.method,
+    host: row.host,
+    port: Number(row.port),
+    comPort: row.com_port,
+    baud: Number(row.baud),
+    username: row.username,
+    passwordEnc: row.password_enc,
+    enablePasswordEnc: row.enable_password_enc,
+    sshLegacyAlgorithms: Boolean(row.ssh_legacy_algorithms),
+    positionOrder: Number(row.position_order),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function toPublicDevice(d: StoredDevice): DevicePublicDTO {
+  return {
+    id: d.id,
+    name: d.name,
+    type: d.type,
+    chassisLayout: d.chassisLayout,
+    method: d.method,
+    host: d.host,
+    port: d.port,
+    comPort: d.comPort,
+    baud: d.baud,
+    username: d.username,
+    hasPassword: Boolean(d.passwordEnc),
+    hasEnablePassword: Boolean(d.enablePasswordEnc),
+    sshLegacyAlgorithms: d.sshLegacyAlgorithms,
+    positionOrder: d.positionOrder,
+    createdAt: d.createdAt,
+    updatedAt: d.updatedAt,
+  };
+}
+
+export interface CreateDeviceInput {
+  id?: string;
+  name: string;
+  type: DeviceKind;
+  chassisLayout?: ChassisLayout;
+  method: ConnectionMethod;
+  host: string;
+  port: number;
+  comPort: string;
+  baud: number;
+  username: string;
+  password: string;
+  enablePassword: string;
+  sshLegacyAlgorithms: boolean;
+  positionOrder?: number;
+}
+
+export interface UpdateDeviceInput {
+  name?: string;
+  type?: DeviceKind;
+  chassisLayout?: ChassisLayout;
+  method?: ConnectionMethod;
+  host?: string;
+  port?: number;
+  comPort?: string;
+  baud?: number;
+  username?: string;
+  password?: string;
+  clearPassword?: boolean;
+  enablePassword?: string;
+  clearEnablePassword?: boolean;
+  sshLegacyAlgorithms?: boolean;
+  positionOrder?: number;
+}
+
+export interface UpdateSettingsInput {
+  demoMode?: boolean;
+  autoSave?: boolean;
+  autoBackup?: boolean;
+  lanAccessEnabled?: boolean;
+  lanPasswordHash?: string;
+}
+
+export interface InsertBackupInput {
+  deviceId: string;
+  deviceName: string;
+  filename: string;
+  filePath: string;
+  sizeBytes: number;
+  sha256: string;
+  isAuto: boolean;
+  isDemo: boolean;
+}
+
+export interface InsertJournalInput {
+  deviceId: string;
+  deviceName: string;
+  title: string;
+  ok: boolean;
+  message: string;
+  commands: string[];
+  demo: boolean;
+}
+
+export class AppDatabase {
+  readonly db: DatabaseSync;
+  private readonly vault: SecretVault;
+
+  constructor(dbPath: string, vault: SecretVault) {
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.vault = vault;
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    migrateUp(this.db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // --- Settings -------------------------------------------------------------
+  getSettings(): StoredSettings {
+    const row = this.db
+      .prepare('SELECT demo_mode, auto_save, auto_backup, lan_access_enabled, lan_password_hash, updated_at FROM app_settings WHERE id = 1')
+      .get() as SettingsRow | undefined;
+    if (!row) {
+      throw new Error('Paramètres système non initialisés.');
+    }
+    return {
+      demoMode: Boolean(row.demo_mode),
+      autoSave: Boolean(row.auto_save),
+      autoBackup: Boolean(row.auto_backup),
+      lanAccessEnabled: Boolean(row.lan_access_enabled),
+      lanPasswordHash: row.lan_password_hash,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  updateSettings(patch: UpdateSettingsInput): StoredSettings {
+    const cur = this.getSettings();
+    const next = {
+      demoMode: patch.demoMode ?? cur.demoMode,
+      autoSave: patch.autoSave ?? cur.autoSave,
+      autoBackup: patch.autoBackup ?? cur.autoBackup,
+      lanAccessEnabled: patch.lanAccessEnabled ?? cur.lanAccessEnabled,
+      lanPasswordHash: patch.lanPasswordHash ?? cur.lanPasswordHash,
+    };
+    this.db
+      .prepare(
+        `UPDATE app_settings
+         SET demo_mode = ?, auto_save = ?, auto_backup = ?, lan_access_enabled = ?, lan_password_hash = ?, updated_at = datetime('now')
+         WHERE id = 1`,
+      )
+      .run(
+        next.demoMode ? 1 : 0,
+        next.autoSave ? 1 : 0,
+        next.autoBackup ? 1 : 0,
+        next.lanAccessEnabled ? 1 : 0,
+        next.lanPasswordHash,
+      );
+    return this.getSettings();
+  }
+
+  // --- Devices --------------------------------------------------------------
+  listDevices(): StoredDevice[] {
+    const rows = this.db
+      .prepare('SELECT * FROM devices ORDER BY position_order ASC, created_at ASC, id ASC')
+      .all() as unknown as DeviceRow[];
+    return rows.map(mapDeviceRow);
+  }
+
+  getDevice(id: string): StoredDevice {
+    const row = this.db.prepare('SELECT * FROM devices WHERE id = ?').get(id) as
+      | DeviceRow
+      | undefined;
+    if (!row) {
+      throw new NotFoundError(`Appareil introuvable : ${id}`);
+    }
+    return mapDeviceRow(row);
+  }
+
+  getDecryptedDevice(id: string): DecryptedDevice {
+    const dev = this.getDevice(id);
+    return {
+      ...dev,
+      password: this.vault.unprotect(dev.passwordEnc),
+      enablePassword: this.vault.unprotect(dev.enablePasswordEnc),
+    };
+  }
+
+  createDevice(input: CreateDeviceInput): StoredDevice {
+    const id = input.id || this.generateDeviceId(input.name);
+    const existing = this.db.prepare('SELECT id FROM devices WHERE id = ?').get(id);
+    if (existing) {
+      throw new ConflictError(`Un appareil avec l'identifiant « ${id} » existe déjà.`);
+    }
+
+    const maxOrderRow = this.db
+      .prepare('SELECT COALESCE(MAX(position_order), -1) AS max_order FROM devices')
+      .get() as { max_order: number };
+    const order = input.positionOrder ?? Number(maxOrderRow.max_order) + 1;
+    const chassis = input.chassisLayout ?? DEVICE_KINDS[input.type].defaultChassis;
+
+    this.db
+      .prepare(
+        `INSERT INTO devices (
+          id, name, type, chassis_layout, method, host, port, com_port, baud,
+          username, password_enc, enable_password_enc, ssh_legacy_algorithms, position_order,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+      )
+      .run(
+        id,
+        input.name,
+        input.type,
+        chassis,
+        input.method,
+        input.host,
+        input.port,
+        input.comPort,
+        input.baud,
+        input.username,
+        this.vault.protect(input.password),
+        this.vault.protect(input.enablePassword),
+        input.sshLegacyAlgorithms ? 1 : 0,
+        order,
+      );
+
+    return this.getDevice(id);
+  }
+
+  updateDevice(id: string, patch: UpdateDeviceInput): StoredDevice {
+    const cur = this.getDevice(id);
+    const nextType = patch.type ?? cur.type;
+    const nextChassis =
+      patch.chassisLayout ??
+      (patch.type && patch.type !== cur.type
+        ? DEVICE_KINDS[nextType].defaultChassis
+        : cur.chassisLayout);
+
+    let passwordEnc = cur.passwordEnc;
+    if (patch.clearPassword) {
+      passwordEnc = '';
+    } else if (patch.password !== undefined && patch.password !== '') {
+      passwordEnc = this.vault.protect(patch.password);
+    }
+
+    let enablePasswordEnc = cur.enablePasswordEnc;
+    if (patch.clearEnablePassword) {
+      enablePasswordEnc = '';
+    } else if (patch.enablePassword !== undefined && patch.enablePassword !== '') {
+      enablePasswordEnc = this.vault.protect(patch.enablePassword);
+    }
+
+    this.db
+      .prepare(
+        `UPDATE devices
+         SET name = ?, type = ?, chassis_layout = ?, method = ?, host = ?, port = ?,
+             com_port = ?, baud = ?, username = ?, password_enc = ?, enable_password_enc = ?,
+             ssh_legacy_algorithms = ?, position_order = ?, updated_at = datetime('now')
+         WHERE id = ?`,
+      )
+      .run(
+        patch.name ?? cur.name,
+        nextType,
+        nextChassis,
+        patch.method ?? cur.method,
+        patch.host ?? cur.host,
+        patch.port ?? cur.port,
+        patch.comPort ?? cur.comPort,
+        patch.baud ?? cur.baud,
+        patch.username ?? cur.username,
+        passwordEnc,
+        enablePasswordEnc,
+        (patch.sshLegacyAlgorithms ?? cur.sshLegacyAlgorithms) ? 1 : 0,
+        patch.positionOrder ?? cur.positionOrder,
+        id,
+      );
+
+    return this.getDevice(id);
+  }
+
+  deleteDevice(id: string): void {
+    const res = this.db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+    if (res.changes === 0) {
+      throw new NotFoundError(`Appareil introuvable : ${id}`);
+    }
+  }
+
+  private generateDeviceId(name: string): string {
+    const base = name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 22) || 'appareil';
+
+    let candidate = base.length >= 2 ? base : `dev-${base}`;
+    let counter = 2;
+    while (this.db.prepare('SELECT id FROM devices WHERE id = ?').get(candidate)) {
+      candidate = `${base}-${counter}`;
+      counter += 1;
+    }
+    return candidate;
+  }
+
+  // --- Backups --------------------------------------------------------------
+  insertBackup(input: InsertBackupInput): StoredBackup {
+    const info = this.db
+      .prepare(
+        `INSERT INTO backups (
+          device_id, device_name, filename, file_path, size_bytes, sha256, is_auto, is_demo, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      )
+      .run(
+        input.deviceId,
+        input.deviceName,
+        input.filename,
+        input.filePath,
+        input.sizeBytes,
+        input.sha256,
+        input.isAuto ? 1 : 0,
+        input.isDemo ? 1 : 0,
+      );
+    return this.getBackup(Number(info.lastInsertRowid));
+  }
+
+  getBackup(id: number): StoredBackup {
+    const row = this.db.prepare('SELECT * FROM backups WHERE id = ?').get(id) as
+      | BackupRow
+      | undefined;
+    if (!row) {
+      throw new NotFoundError(`Sauvegarde introuvable (#${id}).`);
+    }
+    return this.mapBackupRow(row);
+  }
+
+  listBackups(params: {
+    page: number;
+    pageSize: number;
+    deviceId?: string;
+  }): PaginatedResult<StoredBackup> {
+    const where: string[] = [];
+    const args: SQLInputValue[] = [];
+    if (params.deviceId) {
+      where.push('device_id = ?');
+      args.push(params.deviceId);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM backups ${whereSql}`)
+      .get(...args) as { cnt: number };
+    const total = Number(countRow.cnt);
+    const offset = (params.page - 1) * params.pageSize;
+
+    const rows = this.db
+      .prepare(`SELECT * FROM backups ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...args, params.pageSize, offset) as unknown as BackupRow[];
+
+    return {
+      items: rows.map((r) => this.mapBackupRow(r)),
+      total,
+      page: params.page,
+      pageSize: params.pageSize,
+      totalPages: Math.max(1, Math.ceil(total / params.pageSize)),
+    };
+  }
+
+  getLatestRealBackupTime(deviceId: string): Date | null {
+    const row = this.db
+      .prepare(
+        'SELECT created_at FROM backups WHERE device_id = ? AND is_demo = 0 ORDER BY created_at DESC LIMIT 1',
+      )
+      .get(deviceId) as { created_at: string } | undefined;
+    if (!row) {
+      return null;
+    }
+    return new Date(`${row.created_at.replace(' ', 'T')}Z`);
+  }
+
+  pruneOldBackups(deviceId: string, keepCount: number): StoredBackup[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM backups WHERE device_id = ? ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?`,
+      )
+      .all(deviceId, keepCount) as unknown as BackupRow[];
+
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const removed = rows.map((r) => this.mapBackupRow(r));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const del = this.db.prepare('DELETE FROM backups WHERE id = ?');
+      for (const item of removed) {
+        del.run(item.id);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return removed;
+  }
+
+  deleteBackup(id: number): StoredBackup {
+    const item = this.getBackup(id);
+    this.db.prepare('DELETE FROM backups WHERE id = ?').run(id);
+    return item;
+  }
+
+  private mapBackupRow(row: BackupRow): StoredBackup {
+    return {
+      id: Number(row.id),
+      deviceId: row.device_id,
+      deviceName: row.device_name,
+      filename: row.filename,
+      filePath: row.file_path,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      isAuto: Boolean(row.is_auto),
+      isDemo: Boolean(row.is_demo),
+      createdAt: row.created_at,
+    };
+  }
+
+  // --- Journal --------------------------------------------------------------
+  insertJournal(input: InsertJournalInput): JournalEntryDTO {
+    const info = this.db
+      .prepare(
+        `INSERT INTO journal_entries (
+          created_at, device_id, device_name, title, ok, message, commands_json, demo
+        ) VALUES (datetime('now'), ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.deviceId,
+        input.deviceName,
+        input.title,
+        input.ok ? 1 : 0,
+        input.message,
+        JSON.stringify(input.commands),
+        input.demo ? 1 : 0,
+      );
+
+    const row = this.db
+      .prepare('SELECT * FROM journal_entries WHERE id = ?')
+      .get(Number(info.lastInsertRowid)) as unknown as JournalRow;
+    return this.mapJournalRow(row);
+  }
+
+  listJournal(params: {
+    page: number;
+    pageSize: number;
+    deviceId?: string;
+    status?: 'all' | 'ok' | 'error';
+    search?: string;
+  }): PaginatedResult<JournalEntryDTO> {
+    const where: string[] = [];
+    const args: SQLInputValue[] = [];
+
+    if (params.deviceId) {
+      where.push('device_id = ?');
+      args.push(params.deviceId);
+    }
+    if (params.status === 'ok') {
+      where.push('ok = 1');
+    } else if (params.status === 'error') {
+      where.push('ok = 0');
+    }
+    if (params.search) {
+      const pattern = `%${params.search}%`;
+      where.push('(title LIKE ? OR message LIKE ? OR commands_json LIKE ? OR device_name LIKE ?)');
+      args.push(pattern, pattern, pattern, pattern);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM journal_entries ${whereSql}`)
+      .get(...args) as { cnt: number };
+    const total = Number(countRow.cnt);
+    const offset = (params.page - 1) * params.pageSize;
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM journal_entries ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(...args, params.pageSize, offset) as unknown as JournalRow[];
+
+    return {
+      items: rows.map((r) => this.mapJournalRow(r)),
+      total,
+      page: params.page,
+      pageSize: params.pageSize,
+      totalPages: Math.max(1, Math.ceil(total / params.pageSize)),
+    };
+  }
+
+  private mapJournalRow(row: JournalRow): JournalEntryDTO {
+    let commands: string[] = [];
+    try {
+      const parsed = JSON.parse(row.commands_json);
+      if (Array.isArray(parsed)) {
+        commands = parsed.map((c) => String(c));
+      }
+    } catch {
+      commands = [];
+    }
+    return {
+      id: Number(row.id),
+      createdAt: row.created_at,
+      deviceId: row.device_id,
+      deviceName: row.device_name,
+      title: row.title,
+      ok: Boolean(row.ok),
+      message: row.message,
+      commands,
+      demo: Boolean(row.demo),
+    };
+  }
+}
