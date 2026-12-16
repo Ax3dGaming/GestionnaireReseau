@@ -85,13 +85,16 @@ export function parseVersion(
   if (upMatch?.[1]) {
     info.uptime = formatFrenchUptime(upMatch[1]);
   }
-  const verMatch = /Version\s+([^\s,]+)/.exec(text);
+  const verMatch = /Version[:\s]+([^\s,]+)/.exec(text);
   if (verMatch?.[1]) {
     info.version = verMatch[1];
   }
   if (kind === 'cat1900') {
     const modelMatch = /(Catalyst \d{4}[^\n,]*)/.exec(text);
     info.model = modelMatch?.[1]?.trim() || 'Catalyst 1900';
+  } else if (kind === 'cisco_smb' || /Active-image:/i.test(text)) {
+    const imgMatch = /(Sx\d+[-X\d]+|SG\d+[-\w]*|SF\d+[-\w]*|CBS\d+[-\w]*)/i.exec(text);
+    info.model = imgMatch?.[1] ? `Cisco ${imgMatch[1]}` : 'Cisco Small Business';
   } else {
     const modelMatch = /^[Cc]isco (\S+) \(.+\) (?:processor|with)/m.exec(text);
     if (modelMatch?.[1]) {
@@ -99,6 +102,178 @@ export function parseVersion(
     }
   }
   return info;
+}
+
+export function parseSmbSystem(text: string): { model: string; uptime: string } {
+  const modelMatch = /System Description:\s*([^\n]+)/i.exec(text);
+  const upMatch = /System Up Time[^:]*:\s*(\d+),(\d+):(\d+):(\d+)/i.exec(text);
+  let uptime = '';
+  if (upMatch) {
+    const days = Number(upMatch[1]);
+    const hours = Number(upMatch[2]);
+    const mins = Number(upMatch[3]);
+    const parts: string[] = [];
+    if (days > 0) parts.push(`${days} j`);
+    if (hours > 0 || days > 0) parts.push(`${hours} h`);
+    parts.push(`${mins} min`);
+    uptime = parts.join(' ');
+  }
+  return {
+    model: modelMatch?.[1]?.trim() ?? '',
+    uptime,
+  };
+}
+
+export function parseSmbInterfacesStatus(
+  text: string,
+  adminMap: Map<string, boolean> = new Map(),
+): InterfaceInfoDTO[] {
+  const out: InterfaceInfoDTO[] = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('-') || line.startsWith('Port') || line.startsWith('Ch')) {
+      continue;
+    }
+    // Matches e.g.:
+    // gi1      1G-Copper    Full    1000  Enabled  Off  Up          Disabled Off
+    // gi25     1G-Combo-C   Full    1000  Enabled  Off  Up          Disabled Off
+    // gi27     1G-Fiber       --      --     --     --  Down           --     --
+    // gi1/0/1  1G-Copper    Full    1000  Enabled  Off  Up          Disabled Off
+    const m =
+      /^((?:gi|fa|te|ge)\d+(?:\/\d+)*)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(Up|Down|Not Present)/i.exec(
+        line,
+      );
+    if (!m) {
+      continue;
+    }
+    const name = m[1]!;
+    const mediaType = m[2]!;
+    const duplex = m[3]!;
+    const speed = m[4]!;
+    const linkState = m[7]!.toLowerCase();
+
+    const numMatch = /(\d+)$/.exec(name);
+    const label = numMatch?.[1] ?? name;
+    const adminUp = adminMap.get(name.toLowerCase()) ?? true;
+    const linkUp = adminUp && linkState === 'up';
+    const { state, stateText } = resolveInterfaceState(adminUp, linkUp);
+
+    const typeLow = mediaType.toLowerCase();
+    const mediaKind: InterfaceMediaKind =
+      typeLow.includes('fiber') || typeLow.includes('sfp')
+        ? 'sfp'
+        : typeLow.includes('1g') || typeLow.includes('10g') || typeLow.includes('combo')
+          ? 'gigabit'
+          : 'copper';
+
+    const hwParts = [mediaType];
+    if (speed !== '--') hwParts.push(`${speed} Mb/s`);
+    if (duplex !== '--') hwParts.push(duplex);
+
+    out.push({
+      name,
+      short: name,
+      label,
+      physical: true,
+      adminUp,
+      linkUp,
+      state,
+      stateText,
+      ip: null,
+      description: '',
+      vlan: 1,
+      mediaKind,
+      hardware: hwParts.join(' · '),
+    });
+  }
+  return out;
+}
+
+export function parseSmbInterfacesConfig(text: string): Map<string, boolean> {
+  const adminMap = new Map<string, boolean>();
+  for (const rawLine of text.split('\n')) {
+    const m = /^((?:gi|fa|te|ge)\d+(?:\/\d+)*)\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(Up|Down)/i.exec(
+      rawLine.trim(),
+    );
+    if (m?.[1] && m[2]) {
+      adminMap.set(m[1].toLowerCase(), m[2].toLowerCase() === 'up');
+    }
+  }
+  return adminMap;
+}
+
+export function parseSmbInterfacesDescription(text: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const rawLine of text.split('\n')) {
+    const m = /^((?:gi|fa|te|ge)\d+(?:\/\d+)*)\s+(.+)$/i.exec(rawLine.trimEnd());
+    if (m?.[1] && m[2]) {
+      const desc = m[2].trim();
+      if (desc && !desc.startsWith('--')) {
+        map.set(m[1].toLowerCase(), desc);
+      }
+    }
+  }
+  return map;
+}
+
+export function parseSmbIpInterface(text: string): string | null {
+  const m = /(\d+\.\d+\.\d+\.\d+)\/\d+\s+vlan\s+\d+/i.exec(text);
+  if (m?.[1]) {
+    return m[1];
+  }
+  const alt = /vlan\s+\d+\s+(\d+\.\d+\.\d+\.\d+)/i.exec(text);
+  return alt?.[1] ?? null;
+}
+
+function expandSmbPortRanges(spec: string): string[] {
+  const ports: string[] = [];
+  for (const token of spec.split(/[\s,]+/)) {
+    const t = token.trim();
+    if (!t) continue;
+    const rangeMatch = /^([a-z]+(?:\d+\/\d+\/)?)(\d+)-(\d+)$/i.exec(t);
+    if (rangeMatch) {
+      const prefix = rangeMatch[1]!.toLowerCase();
+      const start = Number(rangeMatch[2]!);
+      const end = Number(rangeMatch[3]!);
+      for (let n = start; n <= end && n - start <= 128; n += 1) {
+        ports.push(`${prefix}${n}`);
+      }
+    } else if (/^(?:gi|fa|te|ge)\d+(?:\/\d+)*$/i.test(t)) {
+      ports.push(t.toLowerCase());
+    }
+  }
+  return ports;
+}
+
+export function parseSmbVlans(text: string): {
+  vlans: VlanInfoDTO[];
+  portVlan: Map<string, number>;
+} {
+  const vlans: VlanInfoDTO[] = [];
+  const portVlan = new Map<string, number>();
+  let currentVlan: number | null = null;
+
+  for (const rawLine of text.split('\n')) {
+    const m = /^\s*(\d{1,4})\s+(\S+)\s+(.*)$/.exec(rawLine);
+    if (m && !rawLine.trim().startsWith('-')) {
+      const id = Number(m[1]!);
+      if (id >= 1 && id <= 4094 && !(id >= 1002 && id <= 1005)) {
+        currentVlan = id;
+        vlans.push({ id, name: m[2]! });
+        for (const p of expandSmbPortRanges(m[3] ?? '')) {
+          portVlan.set(p, id);
+        }
+        continue;
+      }
+    }
+    if (currentVlan !== null && /^\s{10,}/.test(rawLine)) {
+      for (const p of expandSmbPortRanges(rawLine.trim())) {
+        portVlan.set(p, currentVlan);
+      }
+    }
+  }
+
+  return { vlans, portVlan };
 }
 
 export function parseIpInterfaceBrief(text: string): InterfaceInfoDTO[] {
@@ -383,7 +558,8 @@ export async function fetchDeviceOverview(
   kind: DeviceKind,
 ): Promise<DeviceOverviewDTO> {
   await session.ensureEnable();
-  const ver = parseVersion(await session.run('show version', 20000), kind);
+  const verRaw = await session.run('show version', 20000);
+  const ver = parseVersion(verRaw, kind);
   const hostname = session.hostname || '(sans nom)';
 
   let interfaces: InterfaceInfoDTO[] = [];
@@ -392,7 +568,61 @@ export async function fetchDeviceOverview(
   let mgmtMask: string | undefined;
   let gateway: string | undefined;
 
-  if (kind === 'cat1900') {
+  const isDetectedSmb =
+    kind === 'cisco_smb' || (kind !== 'ios_router' && /Active-image:/i.test(verRaw));
+
+  if (isDetectedSmb) {
+    try {
+      const sysInfo = parseSmbSystem(await session.run('show system', 20000));
+      if (sysInfo.model) ver.model = sysInfo.model;
+      if (sysInfo.uptime) ver.uptime = sysInfo.uptime;
+    } catch {
+      // optional
+    }
+
+    let adminMap = new Map<string, boolean>();
+    try {
+      adminMap = parseSmbInterfacesConfig(
+        await session.run('show interfaces configuration', 30000),
+      );
+    } catch {
+      // optional
+    }
+
+    interfaces = parseSmbInterfacesStatus(
+      await session.run('show interfaces status', 30000),
+      adminMap,
+    );
+
+    try {
+      const descMap = parseSmbInterfacesDescription(
+        await session.run('show interfaces description', 30000),
+      );
+      for (const iface of interfaces) {
+        const desc = descMap.get(iface.name.toLowerCase());
+        if (desc) iface.description = desc;
+      }
+    } catch {
+      // optional
+    }
+
+    try {
+      mgmtIp = parseSmbIpInterface(await session.run('show ip interface', 20000));
+    } catch {
+      // optional
+    }
+
+    try {
+      const parsedVlan = parseSmbVlans(await session.run('show vlan', 25000));
+      vlans = parsedVlan.vlans;
+      for (const iface of interfaces) {
+        const vid = parsedVlan.portVlan.get(iface.name.toLowerCase());
+        if (vid !== undefined) iface.vlan = vid;
+      }
+    } catch {
+      vlans = [];
+    }
+  } else if (kind === 'cat1900') {
     interfaces = parseCat1900Interfaces(await session.run('show interface', 60000));
     const ipInfo = parseCat1900Ip(await session.run('show ip', 20000));
     mgmtIp = ipInfo.ip || null;
@@ -414,6 +644,9 @@ export async function fetchDeviceOverview(
     }
   } else {
     interfaces = parseIpInterfaceBrief(await session.run('show ip interface brief', 30000));
+    if (interfaces.length === 0 && kind === 'ios_switch') {
+      interfaces = parseSmbInterfacesStatus(await session.run('show interfaces status', 30000));
+    }
     try {
       const descMap = parseInterfaceDescriptions(
         await session.run('show interfaces description', 30000),

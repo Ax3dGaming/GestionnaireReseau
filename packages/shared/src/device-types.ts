@@ -1,4 +1,4 @@
-export type DeviceKind = 'ios_router' | 'cat1900' | 'ios_switch';
+export type DeviceKind = 'ios_router' | 'cat1900' | 'ios_switch' | 'cisco_smb';
 export type DeviceRole = 'router' | 'switch';
 export type ConnectionMethod = 'telnet' | 'ssh' | 'serial';
 export type ChassisLayout =
@@ -40,6 +40,15 @@ export const DEVICE_KINDS: Record<DeviceKind, DeviceKindMeta> = {
   ios_switch: {
     id: 'ios_switch',
     label: 'Switch Cisco IOS (2950, 2960, 3560…)',
+    role: 'switch',
+    canSave: true,
+    supportsSsh: true,
+    supportsTraceroute: true,
+    defaultChassis: 'switch_24_2g_2sfp',
+  },
+  cisco_smb: {
+    id: 'cisco_smb',
+    label: 'Switch Cisco Small Business (SG250, SG350, CBS…)',
     role: 'switch',
     canSave: true,
     supportsSsh: true,

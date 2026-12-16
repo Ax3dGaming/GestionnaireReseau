@@ -140,6 +140,63 @@ export const MIGRATIONS: readonly Migration[] = [
       DELETE FROM app_settings WHERE id = 1;
     `,
   },
+  {
+    version: 3,
+    name: '003_allow_cisco_smb_device_type',
+    up: `
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE devices_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('ios_router', 'cat1900', 'ios_switch', 'cisco_smb')),
+        chassis_layout TEXT NOT NULL DEFAULT 'generic',
+        method TEXT NOT NULL CHECK (method IN ('telnet', 'ssh', 'serial')),
+        host TEXT NOT NULL DEFAULT '',
+        port INTEGER NOT NULL DEFAULT 23,
+        com_port TEXT NOT NULL DEFAULT '',
+        baud INTEGER NOT NULL DEFAULT 9600,
+        username TEXT NOT NULL DEFAULT '',
+        password_enc TEXT NOT NULL DEFAULT '',
+        enable_password_enc TEXT NOT NULL DEFAULT '',
+        ssh_legacy_algorithms INTEGER NOT NULL DEFAULT 1,
+        position_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO devices_new SELECT * FROM devices;
+      DROP TABLE devices;
+      ALTER TABLE devices_new RENAME TO devices;
+      CREATE INDEX IF NOT EXISTS idx_devices_position ON devices (position_order ASC, id ASC);
+      PRAGMA foreign_keys = ON;
+    `,
+    down: `
+      PRAGMA foreign_keys = OFF;
+      UPDATE devices SET type = 'ios_switch' WHERE type = 'cisco_smb';
+      CREATE TABLE devices_old (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('ios_router', 'cat1900', 'ios_switch')),
+        chassis_layout TEXT NOT NULL DEFAULT 'generic',
+        method TEXT NOT NULL CHECK (method IN ('telnet', 'ssh', 'serial')),
+        host TEXT NOT NULL DEFAULT '',
+        port INTEGER NOT NULL DEFAULT 23,
+        com_port TEXT NOT NULL DEFAULT '',
+        baud INTEGER NOT NULL DEFAULT 9600,
+        username TEXT NOT NULL DEFAULT '',
+        password_enc TEXT NOT NULL DEFAULT '',
+        enable_password_enc TEXT NOT NULL DEFAULT '',
+        ssh_legacy_algorithms INTEGER NOT NULL DEFAULT 1,
+        position_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO devices_old SELECT * FROM devices;
+      DROP TABLE devices;
+      ALTER TABLE devices_old RENAME TO devices;
+      CREATE INDEX IF NOT EXISTS idx_devices_position ON devices (position_order ASC, id ASC);
+      PRAGMA foreign_keys = ON;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

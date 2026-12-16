@@ -173,20 +173,30 @@ function mapPortsFor24Plus2GPlus2Sfp(physical: InterfaceInfoDTO[]): {
   extras: InterfaceInfoDTO[];
 } {
   const bySlot = new Map<number, InterfaceInfoDTO>();
-  const unassignedUplinks: InterfaceInfoDTO[] = [];
+  const remaining: InterfaceInfoDTO[] = [];
 
+  // Pass 1: place explicit FastEthernet / Ethernet 1..24 ports first (for hybrid 2960/Cat1900)
   for (const iface of physical) {
     const num = extractTrailingNumber(iface);
-    const isCopperAccess =
-      !iface.short.startsWith('Gi') &&
+    const isLegacyAccess =
+      (/^(?:Fa|Et|Ethernet|FastEthernet)/i.test(iface.short) || /^(?:Fa|Et)/i.test(iface.name)) &&
       iface.mediaKind !== 'sfp' &&
       iface.label !== 'A' &&
       iface.label !== 'B' &&
       iface.label !== 'AUI';
 
-    if (isCopperAccess && num !== null && num >= 1 && num <= 24 && !bySlot.has(num)) {
+    if (isLegacyAccess && num !== null && num >= 1 && num <= 24 && !bySlot.has(num)) {
       bySlot.set(num, iface);
-    } else if (num !== null && num >= 25 && num <= 28 && !bySlot.has(num)) {
+    } else {
+      remaining.push(iface);
+    }
+  }
+
+  // Pass 2: place Gigabit/SFP ports numbered 1..28 (e.g., Cisco SG250/SG350 gi1..gi28) into exact slots
+  const unassignedUplinks: InterfaceInfoDTO[] = [];
+  for (const iface of remaining) {
+    const num = extractTrailingNumber(iface);
+    if (num !== null && num >= 1 && num <= 28 && !bySlot.has(num)) {
       bySlot.set(num, iface);
     } else if (iface.label === 'A' && !bySlot.has(25)) {
       bySlot.set(25, iface);
@@ -197,7 +207,7 @@ function mapPortsFor24Plus2GPlus2Sfp(physical: InterfaceInfoDTO[]): {
     }
   }
 
-  // Assign any remaining Gigabit/SFP uplinks (e.g., Cisco 2960 Gi0/1, Gi0/2, Gi0/3, Gi0/4) into 25..28
+  // Pass 3: place any remaining uplinks (e.g., 2960 Gi0/1..Gi0/4) into 25..28
   for (const slot of [25, 26, 27, 28]) {
     if (!bySlot.has(slot) && unassignedUplinks.length > 0) {
       bySlot.set(slot, unassignedUplinks.shift()!);

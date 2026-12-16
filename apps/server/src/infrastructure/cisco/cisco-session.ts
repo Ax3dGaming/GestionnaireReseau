@@ -10,7 +10,7 @@ import type { DeviceTransport } from '../../domain/ports.js';
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]/g;
 // eslint-disable-next-line no-control-regex
 const ERASE_RE = /\x08+ +\x08+/g;
-const MORE_RE = / ?-{1,2} ?More ?-{1,2} ?|<--- More --->/i;
+const MORE_RE = / ?-{1,2} ?More ?-{1,2} ?|<--- More --->|More:\s*<space>[^\n]*/i;
 const PROMPT_RE = /(?:^|\n)[ \t]*([A-Za-z0-9_.\-/]*)(\([A-Za-z0-9_.\-/ ]+\))?([>#])[ \t]?$/;
 const SYSLOG_TAIL_RE = /(\n[^\n]*%[A-Z0-9_]+-\d-[A-Z0-9_]+:[^\n]*)+\n*$/;
 const ERR_RE =
@@ -29,6 +29,8 @@ export const CONFIG_ANSWERS: readonly PromptAnswerRule[] = [
 
 export const SAVE_ANSWERS: readonly PromptAnswerRule[] = [
   { pattern: /Destination filename \[[^\]]*\]\?\s*$/i, response: '' },
+  { pattern: /Overwrite file[^?]*\?\s*$/i, response: 'Y' },
+  { pattern: /\(Y\/N\)\[N\]\s*\?\s*$/i, response: 'Y' },
   { pattern: /\[confirm\]\s*$/i, response: '' },
 ];
 
@@ -299,12 +301,24 @@ export class CiscoSession {
   }
 
   async afterLogin(kind: DeviceKind): Promise<void> {
+    if (kind === 'cisco_smb') {
+      try {
+        await this.run('terminal datadump', 8000);
+      } catch {
+        // Non-fatal
+      }
+      return;
+    }
     if (kind !== 'cat1900') {
-      for (const command of ['terminal length 0', 'terminal width 0']) {
+      const cmds =
+        kind === 'ios_switch'
+          ? ['terminal length 0', 'terminal width 0', 'terminal datadump']
+          : ['terminal length 0', 'terminal width 0'];
+      for (const command of cmds) {
         try {
           await this.run(command, 8000);
         } catch {
-          // Non-fatal if device ignores terminal width/length
+          // Non-fatal if device ignores terminal width/length/datadump
         }
       }
     }

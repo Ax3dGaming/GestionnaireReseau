@@ -106,7 +106,7 @@ function buildBasic(
 ): Omit<BuiltActionResult, 'title'> {
   const hostname = validateCiscoName(params.hostname, "Nom de l'appareil");
   const commands: CiscoCommandSpec[] = [cmd(`hostname ${hostname}`)];
-  if (ctx.kind !== 'cat1900') {
+  if (ctx.kind !== 'cat1900' && ctx.kind !== 'cisco_smb') {
     commands.push(cmd('no ip domain-lookup'), cmd('service password-encryption'));
     const banner = validateCiscoText(params.banner, "Message d'accueil", 120);
     if (banner) {
@@ -329,13 +329,25 @@ function buildNat(params: Record<string, unknown>): Omit<BuiltActionResult, 'tit
   };
 }
 
-function buildSsh(params: Record<string, unknown>): Omit<BuiltActionResult, 'title'> {
+function buildSsh(
+  params: Record<string, unknown>,
+  ctx: ActionBuildContext,
+): Omit<BuiltActionResult, 'title'> {
+  const username = validateCiscoName(params.username, "Nom d'utilisateur");
+  const password = validateCiscoPassword(params.password, 'Mot de passe');
+  if (ctx.kind === 'cisco_smb') {
+    return {
+      commands: [
+        cmd(`username ${username} password ${password} privilege 15`),
+        cmd('ip ssh server'),
+      ],
+      settingsUpdate: { username, password },
+    };
+  }
   const domain = validateCiscoText(params.domain || 'maison.local', 'Nom de domaine', 40, false);
   if (!DOMAIN_NAME_REGEX.test(domain)) {
     throw new ValidationError('Le nom de domaine doit ressembler à « maison.local ».');
   }
-  const username = validateCiscoName(params.username, "Nom d'utilisateur");
-  const password = validateCiscoPassword(params.password, 'Mot de passe');
   return {
     commands: [
       cmd(`ip domain-name ${domain}`),
@@ -398,13 +410,32 @@ function buildVlanCreate(
   if (ctx.kind === 'cat1900') {
     return { commands: [cmd(`vlan ${vid} name ${name}`)] };
   }
+  if (ctx.kind === 'cisco_smb') {
+    return {
+      commands: [
+        cmd('vlan database'),
+        cmd(`vlan ${vid}`),
+        cmd('exit'),
+        cmd(`interface vlan ${vid}`),
+        cmd(`name ${name}`),
+        cmd('exit'),
+      ],
+    };
+  }
   return { commands: [cmd(`vlan ${vid}`), cmd(`name ${name}`), cmd('exit')] };
 }
 
-function buildVlanDelete(params: Record<string, unknown>): Omit<BuiltActionResult, 'title'> {
+function buildVlanDelete(
+  params: Record<string, unknown>,
+  ctx: ActionBuildContext,
+): Omit<BuiltActionResult, 'title'> {
   const vid = validateVlanId(params.vlan, 'Numéro de VLAN', false);
+  const commands =
+    ctx.kind === 'cisco_smb'
+      ? [cmd('vlan database'), cmd(`no vlan ${vid}`), cmd('exit')]
+      : [cmd(`no vlan ${vid}`)];
   return {
-    commands: [cmd(`no vlan ${vid}`)],
+    commands,
     warning:
       'Les ports de ce VLAN ne communiqueront plus tant que vous ne les aurez pas remis dans un autre VLAN.',
   };
@@ -449,7 +480,7 @@ const VLAN_FIELD: ActionFieldDefinition = {
 const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   {
     id: 'basic',
-    kinds: ['ios_router', 'ios_switch', 'cat1900'],
+    kinds: ['ios_router', 'ios_switch', 'cat1900', 'cisco_smb'],
     icon: 'tag',
     title: "Nom de l'appareil",
     desc: "Donner un nom à l'appareil (affiché dans l'invite de commande).",
@@ -594,7 +625,7 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'mgmt_ip',
-    kinds: ['cat1900', 'ios_switch'],
+    kinds: ['cat1900', 'ios_switch', 'cisco_smb'],
     icon: 'plug',
     title: 'Adresse IP du switch',
     desc: "L'adresse qui permet de gérer le switch à distance depuis le PC.",
@@ -698,7 +729,7 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'vlan_create',
-    kinds: ['cat1900', 'ios_switch'],
+    kinds: ['cat1900', 'ios_switch', 'cisco_smb'],
     icon: 'layers',
     title: 'Créer un VLAN',
     desc: 'Créer un réseau virtuel séparé (ex. invités, caméras…).',
@@ -710,7 +741,7 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'port_vlan',
-    kinds: ['cat1900', 'ios_switch'],
+    kinds: ['cat1900', 'ios_switch', 'cisco_smb'],
     icon: 'layers',
     title: 'Mettre un port dans un VLAN',
     desc: 'Choisir à quel réseau virtuel appartient un port.',
@@ -719,7 +750,7 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'vlan_delete',
-    kinds: ['cat1900', 'ios_switch'],
+    kinds: ['cat1900', 'ios_switch', 'cisco_smb'],
     icon: 'trash',
     title: 'Supprimer un VLAN',
     desc: 'Supprimer un réseau virtuel.',
@@ -728,13 +759,19 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'ssh',
-    kinds: ['ios_router', 'ios_switch'],
+    kinds: ['ios_router', 'ios_switch', 'cisco_smb'],
     icon: 'shield',
     title: 'Activer SSH',
     desc: 'Connexion chiffrée (plus sûre que Telnet).',
     note: "Telnet reste actif aussi, pour ne pas perdre l'accès.",
     fields: [
-      { name: 'domain', label: 'Nom de domaine', type: 'text', defaultValue: 'maison.local' },
+      {
+        name: 'domain',
+        label: 'Nom de domaine',
+        type: 'text',
+        defaultValue: 'maison.local',
+        kinds: ['ios_router', 'ios_switch'],
+      },
       { name: 'username', label: "Nom d'utilisateur", type: 'text', required: true, placeholder: 'admin' },
       { name: 'password', label: 'Mot de passe', type: 'password', required: true },
     ],
@@ -742,7 +779,7 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'interface_state',
-    kinds: ['ios_router', 'ios_switch', 'cat1900'],
+    kinds: ['ios_router', 'ios_switch', 'cat1900', 'cisco_smb'],
     icon: 'power',
     title: 'Activer / désactiver un port',
     desc: '',
@@ -752,7 +789,7 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
   },
   {
     id: 'interface_desc',
-    kinds: ['ios_router', 'ios_switch', 'cat1900'],
+    kinds: ['ios_router', 'ios_switch', 'cat1900', 'cisco_smb'],
     icon: 'tag',
     title: "Description d'un port",
     desc: '',

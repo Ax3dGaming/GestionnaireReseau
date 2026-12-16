@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DEVICE_ID_REGEX, HOST_REGEX } from './network-validation.js';
 
-export const DeviceKindSchema = z.enum(['ios_router', 'cat1900', 'ios_switch']);
+export const DeviceKindSchema = z.enum(['ios_router', 'cat1900', 'ios_switch', 'cisco_smb']);
 export const ConnectionMethodSchema = z.enum(['telnet', 'ssh', 'serial']);
 export const ChassisLayoutSchema = z.enum([
   'switch_24_2g_2sfp',

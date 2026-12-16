@@ -334,7 +334,9 @@ export function DevicePage({
   const quickTerminalCmds =
     device.type === 'cat1900'
       ? ['show version', 'show ip', 'show interface', 'show vlan', 'show vlan-membership', 'show cdp neighbors', 'show running-config']
-      : ['show version', 'show ip interface brief', 'show interfaces description', 'show ip route', 'show cdp neighbors', 'show running-config'];
+      : device.type === 'cisco_smb'
+        ? ['show version', 'show system', 'show interfaces status', 'show interfaces description', 'show ip interface', 'show vlan', 'show running-config']
+        : ['show version', 'show ip interface brief', 'show interfaces status', 'show interfaces description', 'show ip route', 'show cdp neighbors', 'show running-config'];
 
   return (
     <div className="space-y-5">

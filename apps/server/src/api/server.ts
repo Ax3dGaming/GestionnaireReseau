@@ -316,6 +316,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
       ios_router: listActionsForKind('ios_router'),
       cat1900: listActionsForKind('cat1900'),
       ios_switch: listActionsForKind('ios_switch'),
+      cisco_smb: listActionsForKind('cisco_smb'),
     };
     const lanRestartRequired =
       (settings.lanAccessEnabled && listenHost !== '0.0.0.0') ||
@@ -570,8 +571,16 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
       return 'Le Catalyst 1900 enregistre automatiquement chaque modification.';
     }
     await sess.ensureEnable();
-    const out = await sess.run('write memory', 60000, SAVE_ANSWERS);
-    if (!out.includes('[OK]') && !out.includes('OK')) {
+    const saveCmd =
+      kind === 'cisco_smb' ? 'copy running-config startup-config' : 'write memory';
+    let out = await sess.run(saveCmd, 60000, SAVE_ANSWERS);
+    if (
+      kind !== 'cisco_smb' &&
+      (/Unrecognized|Invalid|Wrong number/i.test(out) || (!out.includes('OK') && !/Copy succeeded/i.test(out)))
+    ) {
+      out = await sess.run('copy running-config startup-config', 60000, SAVE_ANSWERS);
+    }
+    if (!out.includes('OK') && !/Copy succeeded/i.test(out)) {
       throw new DeviceError(`L'enregistrement a peut-être échoué : ${out.trim().slice(0, 200)}`);
     }
     return 'Configuration enregistrée : elle sera conservée après un redémarrage.';

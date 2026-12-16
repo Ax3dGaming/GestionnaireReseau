@@ -8,6 +8,8 @@ import {
   parseCiscoTraceroute,
   parseIosVlanBrief,
   parseIpInterfaceBrief,
+  parseSmbInterfacesStatus,
+  parseSmbVlans,
   parseVersion,
 } from '../src/infrastructure/cisco/cisco-parsers.js';
 
@@ -96,5 +98,39 @@ describe('Cisco CLI output parsers', () => {
     );
     expect(cdp).toHaveLength(1);
     expect(cdp[0]?.device).toBe('Switch-1900');
+  });
+
+  it('parses real Cisco Small Business SG250/SG350 (SW1) show version, interfaces status, and vlans', () => {
+    const ver = parseVersion(
+      `Active-image: flash://system/images/image_tesla_hybrid_2.3.5.63.bin\n  Version: 2.3.5.63\nInactive-image: flash://system/images/image_tesla_Sx250-350_Sx350X-550X_2.3.0.130.bin`,
+      'cisco_smb',
+    );
+    expect(ver.version).toBe('2.3.5.63');
+    expect(ver.model).toContain('Sx250-350');
+
+    const statusRaw = [
+      'Port     Type         Duplex  Speed Neg      ctrl State       Pressure Mode',
+      '-------- ------------ ------  ----- -------- ---- ----------- -------- -------',
+      'gi1      1G-Copper    Full    1000  Enabled  Off  Up          Disabled Off',
+      'gi2      1G-Copper      --      --     --     --  Down           --     --',
+      'gi24     1G-Copper    Full    1000  Enabled  Off  Up          Disabled On',
+      'gi25     1G-Combo-C   Full    1000  Enabled  Off  Up          Disabled Off',
+      'gi26     1G-Combo-C     --      --     --     --  Down           --     --',
+      'gi27     1G-Fiber       --      --     --     --  Down           --     --',
+      'gi28     1G-Fiber       --      --     --     --  Down           --     --',
+      'Po1         --     --      --      --       --    Not Present',
+    ].join('\n');
+
+    const ifs = parseSmbInterfacesStatus(statusRaw);
+    expect(ifs).toHaveLength(7);
+    expect(ifs[0]).toMatchObject({ name: 'gi1', label: '1', state: 'up', mediaKind: 'gigabit' });
+    expect(ifs[1]).toMatchObject({ name: 'gi2', label: '2', state: 'down' });
+    expect(ifs[3]).toMatchObject({ name: 'gi25', label: '25', state: 'up', mediaKind: 'gigabit' });
+    expect(ifs[5]).toMatchObject({ name: 'gi27', label: '27', state: 'down', mediaKind: 'sfp' });
+
+    const vlans = parseSmbVlans('   1    default     gi1-4,gi25   --   Default');
+    expect(vlans.vlans).toEqual([{ id: 1, name: 'default' }]);
+    expect(vlans.portVlan.get('gi3')).toBe(1);
+    expect(vlans.portVlan.get('gi25')).toBe(1);
   });
 });
