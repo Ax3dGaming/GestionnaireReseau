@@ -375,7 +375,12 @@ export function DevicePage({
                 onClick={handleSaveConfig}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
               >
-                <Save className="h-3.5 w-3.5" /> Enregistrer
+                {busyTopAction === 'save' ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}{' '}
+                {busyTopAction === 'save' ? 'Enregistrement…' : 'Enregistrer'}
               </button>
             ) : null}
             <button
@@ -441,10 +446,16 @@ export function DevicePage({
           </div>
           <button
             type="button"
+            disabled={busyTopAction !== null}
             onClick={handleSaveConfig}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
           >
-            <Save className="h-3.5 w-3.5" /> Enregistrer maintenant
+            {busyTopAction === 'save' ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}{' '}
+            {busyTopAction === 'save' ? 'Enregistrement en cours…' : 'Enregistrer maintenant'}
           </button>
         </div>
       ) : null}

@@ -36,7 +36,8 @@ export const CONFIG_ANSWERS: readonly PromptAnswerRule[] = [
 export const SAVE_ANSWERS: readonly PromptAnswerRule[] = [
   { pattern: /Destination filename \[[^\]]*\]\?\s*$/i, response: '' },
   { pattern: /Overwrite file[^?]*\?\s*$/i, response: 'Y' },
-  { pattern: /\(Y\/N\)\[N\]\s*\?\s*$/i, response: 'Y' },
+  { pattern: /\(Y\/N\)\s*(?:\[[YN]\])?\s*\??\s*$/i, response: 'Y' },
+  { pattern: /\[Y\/N\]\s*\??\s*$/i, response: 'Y' },
   { pattern: /\[confirm\]\s*$/i, response: '' },
 ];
 

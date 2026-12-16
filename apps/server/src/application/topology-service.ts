@@ -486,11 +486,12 @@ export class TopologyService {
           const hostname = globalMacToHostname.get(arp.mac) ?? null;
           const oui = lookupOui(arp.mac);
           const vendor = oui?.vendor ?? null;
-          const isWanBox = /wan|box|internet/i.test(iface.description);
+          const isWanIface = /wan|box|internet/i.test(iface.description);
+          const isLikelyGateway = isWanIface && /\.(1|254)$/.test(arp.ip);
           const autoIcon = inferEndpointIcon(
             hostname,
             vendor,
-            isWanBox ? 'router' : oui?.icon ?? 'unknown',
+            isLikelyGateway ? 'router' : oui?.icon ?? 'unknown',
           );
           const icon: EndpointIcon =
             alias && alias.icon !== 'unknown' ? alias.icon : autoIcon;
@@ -498,7 +499,11 @@ export class TopologyService {
           const displayName =
             customLabel ??
             hostname ??
-            (isWanBox ? `Passerelle / Box (${arp.ip})` : vendor ? `${vendor} (${arp.ip})` : arp.ip);
+            (isLikelyGateway
+              ? `Passerelle / Box (${arp.ip})`
+              : vendor
+                ? `${vendor} (${arp.ip})`
+                : arp.ip);
 
           endpoints.push({
             mac: arp.mac,
