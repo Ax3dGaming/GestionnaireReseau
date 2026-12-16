@@ -179,5 +179,13 @@ describe('Cisco CLI output parsers', () => {
     expect(lldp).toEqual([
       { device: 'Routeur-1921', local: 'gi25', platform: 'LLDP', remote: 'Gi0/0' },
     ]);
+
+    const cdpSingleSpace = parseCdpNeighbors(
+      'Device ID        Local Intrfce     Holdtme    Capability  Platform  Port ID\n' +
+        '008e73230918     Gig 0/1           175              S I   SG350-28M gi25',
+    );
+    expect(cdpSingleSpace).toEqual([
+      { device: '008e73230918', local: 'Gig 0/1', platform: 'SG350-28M', remote: 'gi25' },
+    ]);
   });
 });

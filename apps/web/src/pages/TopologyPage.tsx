@@ -426,7 +426,7 @@ function DeviceTree({
                                 </span>
                               ) : null}
 
-                              {port.state === 'up' && !hasBranches ? (
+                              {port.state === 'up' && !hasBranches && node.role === 'switch' ? (
                                 <span className="text-[11px] text-emerald-600">
                                   · Lien actif (aucune MAC apprise)
                                 </span>

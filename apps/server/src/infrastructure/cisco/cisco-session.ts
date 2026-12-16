@@ -3,6 +3,7 @@ import {
   CommandTimeoutError,
   DeviceError,
   LoginError,
+  TransportError,
 } from '../../domain/errors.js';
 import type { DeviceTransport } from '../../domain/ports.js';
 
@@ -200,6 +201,14 @@ export class CiscoSession {
       if (buf.length > mark && hasCiscoPrompt(buf)) {
         this.prompt = extractLastLine(buf);
         return buf;
+      }
+      if (
+        buf.length > mark &&
+        answers.length === 0 &&
+        /(?:^|\n)[ \t]*(?:username|user name|login|password)\s*:\s*$/i.test(buf.slice(-120))
+      ) {
+        // Device returned to login prompt (e.g. console/VTY idle timeout): trigger clean session reconnect
+        throw new TransportError('Session expirée sur l’appareil (reconnexion automatique).');
       }
       if (
         buf.length > mark &&

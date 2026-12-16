@@ -19,10 +19,11 @@ import {
   fetchDeviceOverview,
   normalizeMac,
   parseCdpNeighbors,
-  parseCiscoArpTable,
+  parseCiscoArpEntries,
   parseCiscoDhcpBindings,
   parseLldpNeighbors,
   parseMacAddressTable,
+  type ArpEntry,
   type MacTableEntry,
 } from '../infrastructure/cisco/cisco-parsers.js';
 import type { AppDatabase } from '../infrastructure/db/database.js';
@@ -205,11 +206,13 @@ function matchInterfaceByPort(
   );
   if (exact) return exact;
 
-  // Fallback by trailing port number (e.g. "Gig 0/25" matching "gi25" or "GigabitEthernet 0/25")
-  const numMatch = /(\d+)$/.exec(rawPort.trim());
-  if (numMatch?.[1]) {
-    const num = numMatch[1];
-    return interfaces.find((iface) => iface.physical && iface.label === num);
+  // Fallback by trailing port number for physical switch ports only (never match router subinterfaces like Gi0/1.999)
+  if (!rawPort.includes('.')) {
+    const numMatch = /(\d+)$/.exec(rawPort.trim());
+    if (numMatch?.[1]) {
+      const num = numMatch[1];
+      return interfaces.find((iface) => iface.physical && !iface.name.includes('.') && iface.label === num);
+    }
   }
   return undefined;
 }
@@ -218,6 +221,7 @@ interface RawDeviceDiscovery {
   readonly device: StoredDevice;
   readonly overview: DeviceOverviewDTO | null;
   readonly macTable: MacTableEntry[];
+  readonly arpEntries: ArpEntry[];
   readonly arpMap: Map<string, string>;
   readonly dhcpHostnames: Map<string, string>;
   readonly neighbors: CdpNeighborDTO[];
@@ -289,13 +293,29 @@ export class TopologyService {
       }
     }
 
+    // Collect MACs already placed on a reachable switch's physical port so router ARP doesn't duplicate them
+    const switchLearnedMacs = new Set<string>();
+    for (const d of discoveries) {
+      if (DEVICE_KINDS[d.device.type].role === 'switch' && d.overview) {
+        for (const entry of d.macTable) {
+          switchLearnedMacs.add(entry.mac);
+        }
+      }
+    }
+
     // Build lookup for managed devices to resolve CDP/LLDP links between managed switches & routers
     const findManagedDevice = (neighborName: string, excludeId: string): RawDeviceDiscovery | undefined => {
       const target = neighborName.toLowerCase().split('.')[0] ?? neighborName.toLowerCase();
+      const nbMac = normalizeMac(neighborName);
+      const nbIp = nbMac ? globalMacToIp.get(nbMac) ?? null : null;
+
       return discoveries.find((cand) => {
         if (cand.device.id === excludeId) return false;
         const host = (cand.overview?.hostname ?? '').toLowerCase().split('.')[0] ?? '';
         const name = cand.device.name.toLowerCase();
+        if (nbIp && (cand.device.host === nbIp || cand.overview?.mgmtIp === nbIp)) {
+          return true;
+        }
         return (
           (host && (host === target || host.includes(target) || target.includes(host))) ||
           name.includes(target) ||
@@ -308,7 +328,7 @@ export class TopologyService {
       const role = DEVICE_KINDS[disc.device.type].role;
       const physicalIfaces = (disc.overview?.interfaces ?? []).filter((i) => i.physical);
 
-      // Index MACs and CDP/LLDP neighbors by matched interface name
+      // Index MACs, router ARP entries, and CDP/LLDP neighbors by matched interface name
       const macsByPort = new Map<string, MacTableEntry[]>();
       for (const entry of disc.macTable) {
         const matched = matchInterfaceByPort(physicalIfaces, entry.port);
@@ -318,9 +338,32 @@ export class TopologyService {
         macsByPort.set(key, list);
       }
 
+      const arpsByPort = new Map<string, ArpEntry[]>();
+      if (role === 'router') {
+        for (const entry of disc.arpEntries) {
+          if (entry.isSelf || !entry.iface) continue;
+          const matched = matchInterfaceByPort(physicalIfaces, entry.iface);
+          const key = matched ? matched.name : entry.iface;
+          const list = arpsByPort.get(key) ?? [];
+          if (!list.some((a) => a.mac === entry.mac)) {
+            list.push(entry);
+          }
+          arpsByPort.set(key, list);
+        }
+      }
+
       const neighborsByPort = new Map<string, CdpNeighborDTO[]>();
       for (const nb of disc.neighbors) {
-        const matched = matchInterfaceByPort(physicalIfaces, nb.local);
+        let matched = matchInterfaceByPort(physicalIfaces, nb.local);
+        // On IOS router-on-a-stick, CDP may arrive on native subinterface (e.g. Gi0/1.999);
+        // attach to parent physical trunk (Gi0/1) when present
+        if (matched && role === 'router' && matched.name.includes('.')) {
+          const baseName = matched.name.split('.')[0]!;
+          const parentPhysical = physicalIfaces.find((i) => i.name === baseName);
+          if (parentPhysical) {
+            matched = parentPhysical;
+          }
+        }
         const key = matched ? matched.name : nb.local;
         const list = neighborsByPort.get(key) ?? [];
         list.push(nb);
@@ -334,13 +377,24 @@ export class TopologyService {
       const ports: TopologyPortDTO[] = physicalIfaces.map((iface) => {
         const portNeighbors = neighborsByPort.get(iface.name) ?? [];
         const portMacs = macsByPort.get(iface.name) ?? [];
+        const portArps = arpsByPort.get(iface.name) ?? [];
         const endpoints: TopologyEndpointDTO[] = [];
         let isUplink = false;
+
+        // Infer VLAN ID from router subinterface name (e.g. GigabitEthernet0/1.10 -> VLAN 10)
+        const subVlanMatch = /\.(\d+)$/.exec(iface.name);
+        const inferredVlan = iface.vlan ?? (subVlanMatch ? Number(subVlanMatch[1]) : null);
 
         // 1) Process CDP / LLDP neighbors on this port
         for (const nb of portNeighbors) {
           const linked = findManagedDevice(nb.device, disc.device.id);
           const linkedRole = linked ? DEVICE_KINDS[linked.device.type].role : null;
+          const nbMac = normalizeMac(nb.device);
+          const resolvedNbIp =
+            linked?.overview?.mgmtIp ??
+            (linked?.device.host || null) ??
+            (nbMac ? globalMacToIp.get(nbMac) ?? null : null);
+          const nbAlias = nbMac ? aliases.get(nbMac) : undefined;
 
           if (linked && role === 'switch' && linkedRole === 'router' && !uplinkDeviceId) {
             uplinkDeviceId = linked.device.id;
@@ -353,16 +407,25 @@ export class TopologyService {
             isUplink = true;
           }
 
+          const displayName =
+            linked?.device.name ??
+            (nbAlias?.label || (nbMac && nb.platform && nb.platform !== 'LLDP' ? `${nb.platform} (${nb.device})` : nb.device));
+
           endpoints.push({
-            mac: `neighbor:${nb.device.toLowerCase()}`,
-            ip: linked?.overview?.mgmtIp ?? (linked?.device.host || null),
+            mac: nbMac ?? `neighbor:${nb.device.toLowerCase()}`,
+            ip: resolvedNbIp,
             hostname: nb.device,
-            customLabel: null,
-            notes: '',
-            displayName: linked ? linked.device.name : nb.device,
+            customLabel: nbAlias?.label || null,
+            notes: nbAlias?.notes ?? '',
+            displayName,
             vendor: nb.platform || 'Cisco',
-            icon: linkedRole === 'router' || /1921|router/i.test(nb.platform) ? 'router' : 'switch',
-            vlan: iface.vlan,
+            icon:
+              nbAlias && nbAlias.icon !== 'unknown'
+                ? nbAlias.icon
+                : linkedRole === 'router' || /1921|router/i.test(nb.platform)
+                  ? 'router'
+                  : 'switch',
+            vlan: inferredVlan,
             source: nb.platform === 'LLDP' ? 'lldp' : 'cdp',
             linkedDeviceId: linked?.device.id ?? null,
             neighborInfo: {
@@ -373,7 +436,7 @@ export class TopologyService {
           });
         }
 
-        // 2) Process learned MAC addresses on this port (skip flooding uplink ports with remote router MACs)
+        // 2) Process learned MAC addresses on switch ports (skip flooding uplink ports with remote router MACs)
         if (!isUplink || portMacs.length <= 2) {
           for (const entry of portMacs) {
             const alias: EndpointAliasDTO | undefined = aliases.get(entry.mac);
@@ -406,11 +469,50 @@ export class TopologyService {
               displayName,
               vendor,
               icon,
-              vlan: entry.vlan ?? iface.vlan,
+              vlan: entry.vlan ?? inferredVlan,
               source: 'mac',
               linkedDeviceId: null,
             });
           }
+        }
+
+        // 3) Process router ARP entries on router interfaces / VLAN subinterfaces
+        //    (skip MACs already mapped to a physical switch port or already listed as a neighbor)
+        for (const arp of portArps) {
+          if (switchLearnedMacs.has(arp.mac)) continue;
+          if (endpoints.some((e) => e.mac === arp.mac || (e.ip && e.ip === arp.ip))) continue;
+
+          const alias: EndpointAliasDTO | undefined = aliases.get(arp.mac);
+          const hostname = globalMacToHostname.get(arp.mac) ?? null;
+          const oui = lookupOui(arp.mac);
+          const vendor = oui?.vendor ?? null;
+          const isWanBox = /wan|box|internet/i.test(iface.description);
+          const autoIcon = inferEndpointIcon(
+            hostname,
+            vendor,
+            isWanBox ? 'router' : oui?.icon ?? 'unknown',
+          );
+          const icon: EndpointIcon =
+            alias && alias.icon !== 'unknown' ? alias.icon : autoIcon;
+          const customLabel = alias?.label ? alias.label : null;
+          const displayName =
+            customLabel ??
+            hostname ??
+            (isWanBox ? `Passerelle / Box (${arp.ip})` : vendor ? `${vendor} (${arp.ip})` : arp.ip);
+
+          endpoints.push({
+            mac: arp.mac,
+            ip: arp.ip,
+            hostname,
+            customLabel,
+            notes: alias?.notes ?? '',
+            displayName,
+            vendor,
+            icon,
+            vlan: inferredVlan,
+            source: 'arp',
+            linkedDeviceId: null,
+          });
         }
 
         return {
@@ -420,7 +522,7 @@ export class TopologyService {
           state: iface.state,
           stateText: iface.stateText,
           ip: iface.ip,
-          vlan: iface.vlan,
+          vlan: inferredVlan,
           description: iface.description,
           mediaKind: iface.mediaKind,
           hardware: iface.hardware,
@@ -512,6 +614,7 @@ export class TopologyService {
 
         const role = DEVICE_KINDS[dev.type].role;
         let macTable: MacTableEntry[] = [];
+        const arpEntries: ArpEntry[] = [];
         const arpMap = new Map<string, string>();
         const dhcpHostnames = new Map<string, string>();
         const neighbors: CdpNeighborDTO[] = [];
@@ -537,9 +640,10 @@ export class TopologyService {
 
           // 2) Switch ARP table (Cisco SMB supports "show arp")
           try {
-            const rawArp = await sess.run('show arp', 15000);
-            for (const [mac, ip] of parseCiscoArpTable(rawArp).entries()) {
-              arpMap.set(mac, ip);
+            const parsedArp = parseCiscoArpEntries(await sess.run('show arp', 15000));
+            arpEntries.push(...parsedArp);
+            for (const entry of parsedArp) {
+              arpMap.set(entry.mac, entry.ip);
             }
           } catch {
             // optional
@@ -564,9 +668,10 @@ export class TopologyService {
         } else {
           // Router: ARP + DHCP bindings + CDP neighbors
           try {
-            const rawArp = await sess.run('show ip arp', 15000);
-            for (const [mac, ip] of parseCiscoArpTable(rawArp).entries()) {
-              arpMap.set(mac, ip);
+            const parsedArp = parseCiscoArpEntries(await sess.run('show ip arp', 15000));
+            arpEntries.push(...parsedArp);
+            for (const entry of parsedArp) {
+              arpMap.set(entry.mac, entry.ip);
             }
           } catch {
             // optional
@@ -593,6 +698,7 @@ export class TopologyService {
           device,
           overview,
           macTable,
+          arpEntries,
           arpMap,
           dhcpHostnames,
           neighbors,
@@ -604,6 +710,7 @@ export class TopologyService {
         device,
         overview: this.sessions.overviews.get(device.id) ?? null,
         macTable: [],
+        arpEntries: [],
         arpMap: new Map(),
         dhcpHostnames: new Map(),
         neighbors: [],

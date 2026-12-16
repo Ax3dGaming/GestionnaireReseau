@@ -541,11 +541,21 @@ export function parseCdpNeighbors(text: string): CdpNeighborDTO[] {
     const combined = pending ? [pending, ...parts] : parts;
     pending = null;
     if (combined.length >= 4) {
+      let platform = combined[combined.length - 2]!;
+      let remote = combined[combined.length - 1]!;
+      // Handle single-space separation between Platform and Port ID (e.g. "SG350-28M gi25")
+      const mergedMatch = /^(\S+)\s+((?:gi|fa|te|ge|et|gig|fas|ten|eth|port|po)\S*(?:\s+\d+\/\d+(?:\/\d+)?)?)$/i.exec(
+        remote,
+      );
+      if (mergedMatch?.[1] && mergedMatch[2]) {
+        platform = mergedMatch[1];
+        remote = mergedMatch[2];
+      }
       res.push({
         device: combined[0]!,
         local: combined[1]!,
-        platform: combined[combined.length - 2]!,
-        remote: combined[combined.length - 1]!,
+        platform,
+        remote,
       });
     }
   }
@@ -659,32 +669,62 @@ export function parseMacAddressTable(text: string): MacTableEntry[] {
   return out;
 }
 
-export function parseCiscoArpTable(text: string): Map<string, string> {
-  const macToIp = new Map<string, string>();
+export interface ArpEntry {
+  readonly ip: string;
+  readonly mac: string;
+  readonly iface: string | null;
+  readonly isSelf: boolean;
+}
+
+export function parseCiscoArpEntries(text: string): ArpEntry[] {
+  const out: ArpEntry[] = [];
   for (const rawLine of text.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
 
     // IOS: "Internet  192.168.1.10   2   aabb.ccdd.eeff  ARPA   GigabitEthernet0/0"
+    // Own interface has Age "-"
     const ios =
-      /^Internet\s+(\d+\.\d+\.\d+\.\d+)\s+\S+\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})\s+ARPA/i.exec(
+      /^Internet\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})\s+ARPA(?:\s+(\S+))?/i.exec(
         line,
       );
     if (ios) {
-      const mac = normalizeMac(ios[2]!);
-      if (mac) macToIp.set(mac, ios[1]!);
+      const mac = normalizeMac(ios[3]!);
+      if (mac) {
+        out.push({
+          ip: ios[1]!,
+          mac,
+          iface: ios[4] ?? null,
+          isSelf: ios[2] === '-',
+        });
+      }
       continue;
     }
 
     // Cisco SMB ("show arp"): "vlan 1   gi1   192.168.1.10   aa:bb:cc:dd:ee:ff   dynamic"
     const smb =
-      /(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2})/i.exec(
+      /^(?:vlan\s+\d+\s+)?((?:gi|fa|te|ge)\d+(?:\/\d+)*)?\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2}[:-][0-9a-f]{2})(?:\s+(\S+))?/i.exec(
         line,
       );
     if (smb) {
-      const mac = normalizeMac(smb[2]!);
-      if (mac) macToIp.set(mac, smb[1]!);
+      const mac = normalizeMac(smb[3]!);
+      if (mac) {
+        out.push({
+          ip: smb[2]!,
+          mac,
+          iface: smb[1] ?? null,
+          isSelf: (smb[4] ?? '').toLowerCase() === 'static' && !smb[1],
+        });
+      }
     }
+  }
+  return out;
+}
+
+export function parseCiscoArpTable(text: string): Map<string, string> {
+  const macToIp = new Map<string, string>();
+  for (const entry of parseCiscoArpEntries(text)) {
+    macToIp.set(entry.mac, entry.ip);
   }
   return macToIp;
 }
