@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   BookOpen,
+  FlaskConical,
   GitFork,
   Home,
   Info,
@@ -25,6 +26,7 @@ import { HelpPage } from './pages/HelpPage';
 import { HomePage } from './pages/HomePage';
 import { JournalPage } from './pages/JournalPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SimulatorPage } from './pages/SimulatorPage';
 import { TopologyPage } from './pages/TopologyPage';
 
 export function App() {
@@ -197,6 +199,18 @@ export function App() {
           <GitFork className="h-4 w-4" /> Carte réseau
         </button>
 
+        <button
+          type="button"
+          onClick={() => navigate('simulateur')}
+          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+            page === 'simulateur'
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+          }`}
+        >
+          <FlaskConical className="h-4 w-4" /> Simulateur &amp; Lab
+        </button>
+
         <div className="px-3 pt-4 pb-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
           Mes appareils ({state.devices.length})
         </div>
@@ -341,6 +355,8 @@ export function App() {
             />
           ) : page === 'carte' ? (
             <TopologyPage onNavigate={navigate} onToast={pushToast} />
+          ) : page === 'simulateur' ? (
+            <SimulatorPage onToast={pushToast} />
           ) : page === 'diagnostic' ? (
             <DiagnosticPage onToast={pushToast} />
           ) : page === 'sauvegardes' ? (

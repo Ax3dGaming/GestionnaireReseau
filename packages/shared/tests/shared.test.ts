@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  INTERNET_TARGET_ID,
+  SWITCH_TARGET_ID,
+  applySandboxScenario,
   buildCiscoAction,
   computeConfigDiff,
+  createDefaultSandboxConfig,
+  evaluateSandboxHealth,
   extractRestoreCommands,
   listActionsForKind,
   networkAddressOf,
   shortenInterfaceName,
+  simulatePacketFlow,
   subnetToWildcard,
   validateCiscoName,
   validateCiscoPassword,
@@ -157,5 +163,55 @@ describe('config-diff and restore extraction', () => {
       'ip route 0.0.0.0 0.0.0.0 192.168.0.254',
     ]);
     expect(extracted.warnings.length).toBeGreaterThan(0);
+  });
+});
+
+describe('network sandbox simulator', () => {
+  it('simulates healthy L2, inter-VLAN, and Internet flows', () => {
+    const base = createDefaultSandboxConfig();
+    const health = evaluateSandboxHealth(base);
+    expect(health.adminCanReachSwitch).toBe(true);
+    expect(health.adminCanReachRouter).toBe(true);
+    expect(health.interVlanWorking).toBe(true);
+    expect(health.internetWorking).toBe(true);
+    expect(health.alerts).toHaveLength(0);
+
+    const sameVlan = simulatePacketFlow(base, 'proxmox', 'truenas');
+    expect(sameVlan.ok).toBe(true);
+    expect(sameVlan.pathKind).toBe('l2_same_vlan');
+
+    const interVlan = simulatePacketFlow(base, 'admin-pc', 'truenas');
+    expect(interVlan.ok).toBe(true);
+    expect(interVlan.pathKind).toBe('l3_inter_vlan');
+
+    const internet = simulatePacketFlow(base, 'truenas', INTERNET_TARGET_ID);
+    expect(internet.ok).toBe(true);
+    expect(internet.pathKind).toBe('wan_internet');
+  });
+
+  it('keeps L2 same-VLAN alive while breaking inter-VLAN when trunk is cut', () => {
+    const broken = applySandboxScenario(createDefaultSandboxConfig(), 'trunk_cut');
+    expect(simulatePacketFlow(broken, 'proxmox', 'truenas').ok).toBe(true);
+    expect(simulatePacketFlow(broken, 'admin-pc', 'truenas').ok).toBe(false);
+    expect(simulatePacketFlow(broken, 'admin-pc', SWITCH_TARGET_ID).ok).toBe(true);
+    expect(simulatePacketFlow(broken, 'truenas', INTERNET_TARGET_ID).ok).toBe(false);
+  });
+
+  it('detects wrong VLAN, IP conflict, admin lockout, and NAT/WAN faults', () => {
+    const wrongVlan = applySandboxScenario(createDefaultSandboxConfig(), 'wrong_vlan_server');
+    const traceVlan = simulatePacketFlow(wrongVlan, 'admin-pc', 'truenas');
+    expect(traceVlan.ok).toBe(false);
+    expect(traceVlan.summary).toContain('Erreur de VLAN');
+
+    const conflict = applySandboxScenario(createDefaultSandboxConfig(), 'ip_conflict');
+    expect(evaluateSandboxHealth(conflict).ipConflicts).toHaveLength(1);
+    expect(simulatePacketFlow(conflict, 'admin-pc', 'truenas').ok).toBe(false);
+
+    const lockout = applySandboxScenario(createDefaultSandboxConfig(), 'admin_port_shutdown');
+    expect(evaluateSandboxHealth(lockout).adminCanReachSwitch).toBe(false);
+
+    const noNat = applySandboxScenario(createDefaultSandboxConfig(), 'nat_disabled');
+    expect(simulatePacketFlow(noNat, 'proxmox', INTERNET_TARGET_ID).ok).toBe(false);
+    expect(simulatePacketFlow(noNat, 'admin-pc', 'proxmox').ok).toBe(true);
   });
 });
