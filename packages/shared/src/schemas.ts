@@ -145,6 +145,16 @@ export type EndpointIcon = z.infer<typeof EndpointIconSchema>;
 
 export const MAC_INPUT_REGEX = /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$|^([0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}$/;
 
+export function isValidPanelUrl(value: string): boolean {
+  if (!value) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export const EndpointAliasUpsertSchema = z.object({
   mac: z
     .string()
@@ -153,6 +163,12 @@ export const EndpointAliasUpsertSchema = z.object({
   label: z.string().trim().max(60, 'Nom trop long (60 car. max).').default(''),
   icon: EndpointIconSchema.default('unknown'),
   notes: z.string().trim().max(120, 'Notes trop longues (120 car. max).').default(''),
+  panelUrl: z
+    .string()
+    .trim()
+    .max(240, 'URL trop longue (240 car. max).')
+    .refine(isValidPanelUrl, "L'URL du panel doit commencer par http:// ou https://.")
+    .default(''),
 });
 
 export interface DevicePublicDTO {
@@ -341,6 +357,7 @@ export interface EndpointAliasDTO {
   label: string;
   icon: EndpointIcon;
   notes: string;
+  panelUrl: string;
   updatedAt: string;
 }
 
@@ -350,6 +367,7 @@ export interface TopologyEndpointDTO {
   hostname: string | null;
   customLabel: string | null;
   notes: string;
+  panelUrl: string | null;
   displayName: string;
   vendor: string | null;
   icon: EndpointIcon;

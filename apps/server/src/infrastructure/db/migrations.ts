@@ -213,6 +213,26 @@ export const MIGRATIONS: readonly Migration[] = [
       DROP TABLE IF EXISTS endpoint_aliases;
     `,
   },
+  {
+    version: 5,
+    name: '005_endpoint_alias_panel_url',
+    up: `
+      ALTER TABLE endpoint_aliases ADD COLUMN panel_url TEXT NOT NULL DEFAULT '';
+    `,
+    down: `
+      CREATE TABLE endpoint_aliases_old (
+        mac TEXT PRIMARY KEY,
+        label TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'unknown',
+        notes TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO endpoint_aliases_old (mac, label, icon, notes, updated_at)
+        SELECT mac, label, icon, notes, updated_at FROM endpoint_aliases;
+      DROP TABLE endpoint_aliases;
+      ALTER TABLE endpoint_aliases_old RENAME TO endpoint_aliases;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

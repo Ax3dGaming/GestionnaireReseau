@@ -1031,6 +1031,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
       label: body.label,
       icon: body.icon,
       notes: body.notes,
+      panelUrl: body.panelUrl,
     });
     topology.clearCache();
     return { ok: true, data: saved };

@@ -80,6 +80,7 @@ interface EndpointAliasRow {
   label: string;
   icon: EndpointIcon;
   notes: string;
+  panel_url: string;
   updated_at: string;
 }
 
@@ -615,7 +616,7 @@ export class AppDatabase {
   // --- Endpoint Aliases (Topology custom names & icons) ---------------------
   listEndpointAliases(): Map<string, EndpointAliasDTO> {
     const rows = this.db
-      .prepare('SELECT mac, label, icon, notes, updated_at FROM endpoint_aliases ORDER BY mac ASC')
+      .prepare('SELECT mac, label, icon, notes, panel_url, updated_at FROM endpoint_aliases ORDER BY mac ASC')
       .all() as unknown as EndpointAliasRow[];
     const map = new Map<string, EndpointAliasDTO>();
     for (const r of rows) {
@@ -624,6 +625,7 @@ export class AppDatabase {
         label: r.label,
         icon: r.icon,
         notes: r.notes,
+        panelUrl: r.panel_url,
         updatedAt: r.updated_at,
       });
     }
@@ -635,27 +637,30 @@ export class AppDatabase {
     label: string;
     icon: EndpointIcon;
     notes: string;
+    panelUrl: string;
   }): EndpointAliasDTO {
     this.db
       .prepare(
-        `INSERT INTO endpoint_aliases (mac, label, icon, notes, updated_at)
-         VALUES (?, ?, ?, ?, datetime('now'))
+        `INSERT INTO endpoint_aliases (mac, label, icon, notes, panel_url, updated_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))
          ON CONFLICT(mac) DO UPDATE SET
            label = excluded.label,
            icon = excluded.icon,
            notes = excluded.notes,
+           panel_url = excluded.panel_url,
            updated_at = datetime('now')`,
       )
-      .run(input.mac, input.label, input.icon, input.notes);
+      .run(input.mac, input.label, input.icon, input.notes, input.panelUrl);
 
     const row = this.db
-      .prepare('SELECT mac, label, icon, notes, updated_at FROM endpoint_aliases WHERE mac = ?')
+      .prepare('SELECT mac, label, icon, notes, panel_url, updated_at FROM endpoint_aliases WHERE mac = ?')
       .get(input.mac) as unknown as EndpointAliasRow;
     return {
       mac: row.mac,
       label: row.label,
       icon: row.icon,
       notes: row.notes,
+      panelUrl: row.panel_url,
       updatedAt: row.updated_at,
     };
   }

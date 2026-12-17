@@ -270,6 +270,7 @@ export const api = {
     label: string;
     icon: EndpointIcon;
     notes: string;
+    panelUrl: string;
   }) =>
     request<EndpointAliasDTO>('/api/topology/aliases', {
       method: 'PUT',

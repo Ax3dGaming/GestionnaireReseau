@@ -304,7 +304,22 @@ describe('Fleet, simulator overview, actions, terminal, backups, diff, restore &
       displayName: 'axed-pc',
     });
 
-    // Customize endpoint name & icon
+    // Reject unsafe non-http(s) panelUrl
+    const badUrlRes = await bundle.app.inject({
+      method: 'PUT',
+      url: '/api/topology/aliases',
+      headers: mutatingHeaders(),
+      payload: {
+        mac: '4c:72:b9:11:22:33',
+        label: 'XSS',
+        icon: 'pc',
+        notes: '',
+        panelUrl: 'javascript:alert(1)',
+      },
+    });
+    expect(badUrlRes.statusCode).toBe(400);
+
+    // Customize endpoint name, icon, notes & panelUrl
     const aliasRes = await bundle.app.inject({
       method: 'PUT',
       url: '/api/topology/aliases',
@@ -314,6 +329,7 @@ describe('Fleet, simulator overview, actions, terminal, backups, diff, restore &
         label: 'PC Principal',
         icon: 'laptop',
         notes: 'Bureau',
+        panelUrl: 'https://192.168.1.10:8006',
       },
     });
     expect(aliasRes.statusCode).toBe(200);
@@ -325,6 +341,7 @@ describe('Fleet, simulator overview, actions, terminal, backups, diff, restore &
       displayName: 'PC Principal',
       icon: 'laptop',
       notes: 'Bureau',
+      panelUrl: 'https://192.168.1.10:8006',
     });
 
     // Reset alias

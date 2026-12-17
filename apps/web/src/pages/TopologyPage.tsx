@@ -8,6 +8,7 @@ import {
   Cpu,
   Edit3,
   ExternalLink,
+  Globe,
   HelpCircle,
   Laptop,
   Monitor,
@@ -83,6 +84,31 @@ function EndpointIconGraphic({ icon, className = 'h-6 w-6' }: { icon: EndpointIc
     default:
       return <HelpCircle className={className} />;
   }
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function openPanelPopup(url: string, targetName: string): boolean {
+  if (!isSafeHttpUrl(url)) return false;
+  const width = Math.min(1280, Math.max(820, window.screen.availWidth - 120));
+  const height = Math.min(840, Math.max(620, window.screen.availHeight - 100));
+  const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
+  const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
+  const safeWindowName = `panel_${targetName.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  const features = `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+  const win = window.open(url.trim(), safeWindowName, features);
+  if (win) {
+    win.focus();
+    return true;
+  }
+  return false;
 }
 
 function LinkBars({ active }: { active: boolean }) {
@@ -476,6 +502,14 @@ function DeviceTree({
                                     >
                                       <div className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-700 transition group-hover:bg-blue-50 group-hover:text-blue-700">
                                         <EndpointIconGraphic icon={ep.icon} className="h-5 w-5" />
+                                        {ep.panelUrl ? (
+                                          <span
+                                            className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white shadow-xs ring-2 ring-white"
+                                            title={`Panel configuré : ${ep.panelUrl}`}
+                                          >
+                                            <Globe className="h-2.5 w-2.5" />
+                                          </span>
+                                        ) : null}
                                         {!ep.linkedDeviceId ? (
                                           <span className="absolute -top-1 -right-1 hidden h-4 w-4 items-center justify-center rounded-full bg-white text-slate-500 shadow-xs ring-1 ring-slate-200 group-hover:flex">
                                             <Edit3 className="h-2.5 w-2.5" />
@@ -557,6 +591,7 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
   const [aliasLabel, setAliasLabel] = useState('');
   const [aliasIcon, setAliasIcon] = useState<EndpointIcon>('unknown');
   const [aliasNotes, setAliasNotes] = useState('');
+  const [aliasPanelUrl, setAliasPanelUrl] = useState('');
   const [savingAlias, setSavingAlias] = useState(false);
 
   const loadTopology = useCallback(async (force = false) => {
@@ -592,25 +627,32 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
     setAliasLabel(ctx.endpoint.customLabel ?? ctx.endpoint.hostname ?? '');
     setAliasIcon(ctx.endpoint.icon);
     setAliasNotes(ctx.endpoint.notes ?? '');
+    setAliasPanelUrl(ctx.endpoint.panelUrl ?? '');
   }
 
   async function handleSaveAlias(e: FormEvent) {
     e.preventDefault();
     if (!selected) return;
+    const trimmedUrl = aliasPanelUrl.trim();
+    if (trimmedUrl && !isSafeHttpUrl(trimmedUrl)) {
+      onToast("L'URL du panel doit commencer par http:// ou https://.", 'ko');
+      return;
+    }
     setSavingAlias(true);
     const res = await api.saveEndpointAlias({
       mac: selected.endpoint.mac,
       label: aliasLabel.trim(),
       icon: aliasIcon,
       notes: aliasNotes.trim(),
+      panelUrl: trimmedUrl,
     });
     setSavingAlias(false);
     if (res.ok) {
-      onToast('Appareil renommé et mémorisé.', 'ok');
+      onToast('Fiche de l’appareil enregistrée.', 'ok');
       setSelected(null);
       void loadTopology(true);
     } else {
-      onToast(res.error ?? "Impossible d'enregistrer ce nom.", 'ko');
+      onToast(res.error ?? "Impossible d'enregistrer ces réglages.", 'ko');
     }
   }
 
@@ -809,6 +851,45 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
           size="md"
         >
           <div className="space-y-4">
+            {isSafeHttpUrl(aliasPanelUrl) ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] font-semibold text-blue-700 uppercase">
+                    Interface web
+                  </div>
+                  <div className="truncate font-mono text-xs text-blue-950">
+                    {aliasPanelUrl.trim()}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const opened = openPanelPopup(aliasPanelUrl, selected.endpoint.mac);
+                      if (!opened) {
+                        onToast(
+                          'Le navigateur a bloqué la fenêtre pop-up : autorisez les pop-ups pour localhost.',
+                          'ko',
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Ouvrir le panel
+                  </button>
+                  <a
+                    href={aliasPanelUrl.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center rounded-lg border border-blue-200 bg-white p-1.5 text-blue-700 transition hover:bg-blue-100"
+                    title="Ouvrir dans un nouvel onglet"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              </div>
+            ) : null}
+
             <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-slate-50 p-3 text-xs">
               <div>
                 <div className="text-[10px] font-semibold text-slate-400 uppercase">Branché sur</div>
@@ -890,6 +971,41 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700">
+                  URL du panel web (facultatif)
+                </label>
+                <input
+                  type="url"
+                  value={aliasPanelUrl}
+                  onChange={(e) => setAliasPanelUrl(e.target.value)}
+                  placeholder="ex. https://192.168.10.5:8006 ou http://192.168.10.10"
+                  maxLength={240}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs focus:border-blue-500 focus:outline-none"
+                />
+                {selected.endpoint.ip ? (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ['HTTP', `http://${selected.endpoint.ip}`],
+                        ['HTTPS', `https://${selected.endpoint.ip}`],
+                        ['Proxmox (:8006)', `https://${selected.endpoint.ip}:8006`],
+                        ['Port 8080', `http://${selected.endpoint.ip}:8080`],
+                      ] as const
+                    ).map(([label, presetUrl]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => setAliasPanelUrl(presetUrl)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
                   Note (facultatif)
                 </label>
                 <input
@@ -903,7 +1019,9 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-2">
-                {selected.endpoint.customLabel || selected.endpoint.notes ? (
+                {selected.endpoint.customLabel ||
+                selected.endpoint.notes ||
+                selected.endpoint.panelUrl ? (
                   <button
                     type="button"
                     disabled={savingAlias}

@@ -417,6 +417,7 @@ export class TopologyService {
             hostname: nb.device,
             customLabel: nbAlias?.label || null,
             notes: nbAlias?.notes ?? '',
+            panelUrl: nbAlias?.panelUrl || null,
             displayName,
             vendor: nb.platform || 'Cisco',
             icon:
@@ -466,6 +467,7 @@ export class TopologyService {
               hostname,
               customLabel,
               notes: alias?.notes ?? '',
+              panelUrl: alias?.panelUrl || null,
               displayName,
               vendor,
               icon,
@@ -511,6 +513,7 @@ export class TopologyService {
             hostname,
             customLabel,
             notes: alias?.notes ?? '',
+            panelUrl: alias?.panelUrl || null,
             displayName,
             vendor,
             icon,
