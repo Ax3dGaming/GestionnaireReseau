@@ -171,6 +171,56 @@ export const EndpointAliasUpsertSchema = z.object({
     .default(''),
 });
 
+export const WolRequestSchema = z.object({
+  mac: z
+    .string()
+    .trim()
+    .regex(MAC_INPUT_REGEX, 'Adresse MAC invalide (ex. aa:bb:cc:dd:ee:ff).'),
+  ip: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || HOST_REGEX.test(v), 'Adresse IP invalide.')
+    .optional(),
+});
+
+export const MonitorTargetKindSchema = z.enum([
+  'cisco',
+  'server',
+  'nas',
+  'printer',
+  'internet',
+  'other',
+]);
+
+export const MonitorTargetCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Nom requis.').max(60),
+  host: z
+    .string()
+    .trim()
+    .min(1, 'Adresse IP ou hôte requis.')
+    .max(120)
+    .refine((v) => HOST_REGEX.test(v), 'Adresse IP ou nom d’hôte invalide.'),
+  kind: MonitorTargetKindSchema.default('server'),
+  enabled: z.boolean().default(true),
+});
+
+export const MonitorConfigUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  intervalSeconds: z.coerce.number().int().min(30).max(3600).optional(),
+  discordWebhookUrl: z
+    .string()
+    .trim()
+    .max(300)
+    .refine((v) => v === '' || isValidPanelUrl(v), 'Webhook Discord invalide (https://…).')
+    .optional(),
+  clearDiscordWebhook: z.boolean().optional(),
+  telegramBotToken: z.string().trim().max(150).optional(),
+  clearTelegramToken: z.boolean().optional(),
+  telegramChatId: z.string().trim().max(64).optional(),
+  notifyOnDown: z.boolean().optional(),
+  notifyOnRecovery: z.boolean().optional(),
+});
+
 export interface DevicePublicDTO {
   id: string;
   name: string;
@@ -424,4 +474,122 @@ export interface NetworkTopologyDTO {
     totalPorts: number;
     connectedEndpoints: number;
   };
+}
+
+export interface PortPoeDTO {
+  port: string;
+  admin: string;
+  status: string;
+  powerWatts: number;
+  maxWatts: number | null;
+  deviceClass: string;
+}
+
+export interface DevicePoeSummaryDTO {
+  supported: boolean;
+  totalWatts: number;
+  usedWatts: number;
+  remainingWatts: number;
+  ports: PortPoeDTO[];
+}
+
+export interface DhcpLeaseDTO {
+  ip: string;
+  mac: string;
+  hostname: string | null;
+  expiration: string;
+  type: string;
+}
+
+export interface DhcpPoolDTO {
+  name: string;
+  network: string;
+  mask: string;
+  gateway: string | null;
+  dns: string[];
+  excludedRanges: Array<{ from: string; to: string }>;
+}
+
+export interface DeviceDhcpInfoDTO {
+  pools: DhcpPoolDTO[];
+  leases: DhcpLeaseDTO[];
+}
+
+export interface IpamEntryDTO {
+  ip: string;
+  mac: string | null;
+  name: string;
+  source: 'router' | 'switch' | 'endpoint' | 'dhcp' | 'arp';
+  port: string | null;
+  kind: 'gateway' | 'managed' | 'static' | 'dhcp';
+  panelUrl: string | null;
+}
+
+export interface IpamSubnetDTO {
+  vlanId: number | null;
+  name: string;
+  interfaceName: string;
+  gatewayIp: string;
+  cidr: string;
+  subnetPrefix: string;
+  excludedRanges: Array<{ from: string; to: string }>;
+  dhcpEnabled: boolean;
+  entries: IpamEntryDTO[];
+  nextSuggestedStaticIp: string | null;
+}
+
+export interface IpamPlanDTO {
+  generatedAt: string;
+  demoMode: boolean;
+  subnets: IpamSubnetDTO[];
+}
+
+export type MonitorTargetKind = z.infer<typeof MonitorTargetKindSchema>;
+
+export interface MonitorConfigPublicDTO {
+  enabled: boolean;
+  intervalSeconds: number;
+  hasDiscordWebhook: boolean;
+  hasTelegramToken: boolean;
+  telegramChatId: string;
+  notifyOnDown: boolean;
+  notifyOnRecovery: boolean;
+}
+
+export interface MonitorCheckPointDTO {
+  ok: boolean;
+  latencyMs: number | null;
+  checkedAt: string;
+}
+
+export interface MonitorTargetStatusDTO {
+  id: string;
+  name: string;
+  host: string;
+  kind: MonitorTargetKind;
+  enabled: boolean;
+  managedDeviceId: string | null;
+  status: 'up' | 'down' | 'unknown';
+  latencyMs: number | null;
+  uptimePercent24h: number | null;
+  lastCheckedAt: string | null;
+  consecutiveFailures: number;
+  history: MonitorCheckPointDTO[];
+}
+
+export interface MonitorEventDTO {
+  id: number;
+  targetId: string;
+  targetName: string;
+  host: string;
+  status: 'down' | 'up';
+  message: string;
+  notified: boolean;
+  createdAt: string;
+}
+
+export interface MonitorDashboardDTO {
+  config: MonitorConfigPublicDTO;
+  targets: MonitorTargetStatusDTO[];
+  recentEvents: MonitorEventDTO[];
 }

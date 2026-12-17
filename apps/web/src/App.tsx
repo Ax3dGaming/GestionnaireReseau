@@ -5,6 +5,7 @@ import {
   BookOpen,
   FlaskConical,
   GitFork,
+  HeartPulse,
   Home,
   Info,
   List,
@@ -13,6 +14,7 @@ import {
   Network,
   Router,
   Settings,
+  TableProperties,
   X,
 } from 'lucide-react';
 import type { AuthStatusDTO, DeviceStatusDTO } from '@gr/shared';
@@ -24,7 +26,9 @@ import { DevicePage } from './pages/DevicePage';
 import { DiagnosticPage } from './pages/DiagnosticPage';
 import { HelpPage } from './pages/HelpPage';
 import { HomePage } from './pages/HomePage';
+import { IpamPage } from './pages/IpamPage';
 import { JournalPage } from './pages/JournalPage';
+import { MonitorPage } from './pages/MonitorPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SimulatorPage } from './pages/SimulatorPage';
 import { TopologyPage } from './pages/TopologyPage';
@@ -255,6 +259,8 @@ export function App() {
         </div>
         {(
           [
+            ['ipam', 'Plan IP (IPAM)', TableProperties],
+            ['surveillance', 'Surveillance 24/7', HeartPulse],
             ['diagnostic', 'Diagnostic complet', Activity],
             ['sauvegardes', 'Sauvegardes & Diff', Archive],
             ['journal', 'Journal', List],
@@ -357,6 +363,10 @@ export function App() {
             <TopologyPage onNavigate={navigate} onToast={pushToast} />
           ) : page === 'simulateur' ? (
             <SimulatorPage onToast={pushToast} />
+          ) : page === 'ipam' ? (
+            <IpamPage onToast={pushToast} />
+          ) : page === 'surveillance' ? (
+            <MonitorPage onToast={pushToast} />
           ) : page === 'diagnostic' ? (
             <DiagnosticPage onToast={pushToast} />
           ) : page === 'sauvegardes' ? (

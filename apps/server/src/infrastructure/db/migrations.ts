@@ -233,6 +233,74 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE endpoint_aliases_old RENAME TO endpoint_aliases;
     `,
   },
+  {
+    version: 6,
+    name: '006_monitoring_24_7',
+    up: `
+      CREATE TABLE IF NOT EXISTS monitor_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 1,
+        interval_seconds INTEGER NOT NULL DEFAULT 60,
+        discord_webhook_enc TEXT NOT NULL DEFAULT '',
+        telegram_token_enc TEXT NOT NULL DEFAULT '',
+        telegram_chat_id TEXT NOT NULL DEFAULT '',
+        notify_on_down INTEGER NOT NULL DEFAULT 1,
+        notify_on_recovery INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT OR IGNORE INTO monitor_config (
+        id, enabled, interval_seconds, discord_webhook_enc, telegram_token_enc,
+        telegram_chat_id, notify_on_down, notify_on_recovery, updated_at
+      ) VALUES (1, 1, 60, '', '', '', 1, 1, datetime('now'));
+
+      CREATE TABLE IF NOT EXISTS monitor_targets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        host TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'server',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        managed_device_id TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      INSERT OR IGNORE INTO monitor_targets (
+        id, name, host, kind, enabled, managed_device_id, created_at
+      ) VALUES ('internet-dns', 'Internet (Cloudflare 1.1.1.1)', '1.1.1.1', 'internet', 1, NULL, datetime('now'));
+
+      CREATE TABLE IF NOT EXISTS monitor_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_id TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        latency_ms REAL DEFAULT NULL,
+        checked_at TEXT NOT NULL,
+        FOREIGN KEY (target_id) REFERENCES monitor_targets(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_monitor_checks_target_time
+        ON monitor_checks (target_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS monitor_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_id TEXT NOT NULL,
+        target_name TEXT NOT NULL,
+        host TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('up', 'down')),
+        message TEXT NOT NULL DEFAULT '',
+        notified INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_monitor_events_created
+        ON monitor_events (id DESC);
+    `,
+    down: `
+      DROP TABLE IF EXISTS monitor_events;
+      DROP TABLE IF EXISTS monitor_checks;
+      DROP TABLE IF EXISTS monitor_targets;
+      DROP TABLE IF EXISTS monitor_config;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

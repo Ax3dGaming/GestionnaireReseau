@@ -10,12 +10,18 @@ import type {
   DeviceKind,
   DeviceKindMeta,
   DeviceOverviewDTO,
+  DevicePoeSummaryDTO,
   DevicePublicDTO,
   DeviceStatusDTO,
+  DeviceDhcpInfoDTO,
   DiagnosticReportDTO,
   EndpointAliasDTO,
   EndpointIcon,
+  IpamPlanDTO,
   JournalEntryDTO,
+  MonitorConfigPublicDTO,
+  MonitorDashboardDTO,
+  MonitorTargetKind,
   NetworkTopologyDTO,
   PaginatedResult,
   PingResultDTO,
@@ -279,6 +285,47 @@ export const api = {
   deleteEndpointAlias: (mac: string) =>
     request<void>(`/api/topology/aliases/${encodeURIComponent(mac)}`, {
       method: 'DELETE',
+    }),
+
+  getDevicePoe: (id: string) =>
+    request<DevicePoeSummaryDTO>(`/api/devices/${encodeURIComponent(id)}/poe`),
+  getDeviceDhcp: (id: string) =>
+    request<DeviceDhcpInfoDTO>(`/api/devices/${encodeURIComponent(id)}/dhcp`),
+  clearDhcpBinding: (id: string, ip: string) =>
+    request<void>(
+      `/api/devices/${encodeURIComponent(id)}/dhcp/bindings/${encodeURIComponent(ip)}`,
+      { method: 'DELETE' },
+    ),
+
+  sendWol: (mac: string, ip?: string) =>
+    request<{ mac: string; targets: string[]; demoMode: boolean; message: string }>('/api/wol', {
+      method: 'POST',
+      body: { mac, ip: ip ?? '' },
+    }),
+
+  getIpam: () => request<IpamPlanDTO>('/api/ipam'),
+
+  getMonitor: () => request<MonitorDashboardDTO>('/api/monitor'),
+  updateMonitorConfig: (patch: Record<string, unknown>) =>
+    request<MonitorConfigPublicDTO>('/api/monitor/config', { method: 'PATCH', body: patch }),
+  addMonitorTarget: (payload: {
+    name: string;
+    host: string;
+    kind: MonitorTargetKind;
+    enabled: boolean;
+  }) =>
+    request<{ id: string; name: string; host: string; kind: MonitorTargetKind; enabled: boolean }>(
+      '/api/monitor/targets',
+      { method: 'POST', body: payload },
+    ),
+  deleteMonitorTarget: (id: string) =>
+    request<void>(`/api/monitor/targets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runMonitorCheckNow: () =>
+    request<MonitorDashboardDTO>('/api/monitor/check-now', { method: 'POST', body: {} }),
+  sendMonitorTestAlert: () =>
+    request<{ sent: boolean; channels: string[]; message: string }>('/api/monitor/test-alert', {
+      method: 'POST',
+      body: {},
     }),
 
   listJournal: (params: {

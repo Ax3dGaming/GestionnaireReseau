@@ -462,6 +462,75 @@ function buildPortVlan(
   };
 }
 
+function buildPortPortfast(params: Record<string, unknown>): Omit<BuiltActionResult, 'title'> {
+  const iface = validateInterfaceName(params.interface);
+  const enabled = isTruthyParam(params.enabled);
+  return {
+    commands: [
+      cmd(`interface ${iface}`),
+      cmd(enabled ? 'spanning-tree portfast' : 'no spanning-tree portfast'),
+      cmd('exit'),
+    ],
+  };
+}
+
+function buildPortPoe(params: Record<string, unknown>): Omit<BuiltActionResult, 'title'> {
+  const iface = validateInterfaceName(params.interface);
+  const mode = String(params.mode ?? 'auto');
+  if (mode === 'cycle') {
+    return {
+      commands: [
+        cmd(`interface ${iface}`),
+        cmd('power inline never'),
+        cmd('power inline auto'),
+        cmd('exit'),
+      ],
+      warning: "L'équipement alimenté en PoE sur ce port va redémarrer immédiatement.",
+    };
+  }
+  const enable = mode !== 'never' && mode !== 'off' && mode !== 'false';
+  return {
+    commands: [
+      cmd(`interface ${iface}`),
+      cmd(enable ? 'power inline auto' : 'power inline never'),
+      cmd('exit'),
+    ],
+    warning: enable
+      ? undefined
+      : "Couper le PoE éteindra immédiatement l'équipement alimenté par ce port (caméra, borne Wi-Fi…).",
+  };
+}
+
+function buildPortProfile(
+  params: Record<string, unknown>,
+  ctx: ActionBuildContext,
+): Omit<BuiltActionResult, 'title'> {
+  const iface = validateInterfaceName(params.interface);
+  const vid = validateVlanId(params.vlan);
+  const desc = validateCiscoText(params.description, 'Description', 60);
+  const portfast = params.portfast === undefined ? true : isTruthyParam(params.portfast);
+  const enabled = params.enabled === undefined ? true : isTruthyParam(params.enabled);
+
+  const commands: CiscoCommandSpec[] = [cmd(`interface ${iface}`)];
+  if (desc) {
+    commands.push(cmd(`description ${desc}`));
+  }
+  if (ctx.kind === 'cat1900') {
+    commands.push(cmd(`vlan-membership static ${vid}`));
+  } else {
+    commands.push(cmd('switchport mode access'), cmd(`switchport access vlan ${vid}`));
+    if (portfast) {
+      commands.push(cmd('spanning-tree portfast'));
+    }
+  }
+  commands.push(cmd(enabled ? 'no shutdown' : 'shutdown'), cmd('exit'));
+
+  return {
+    commands,
+    warning: "Si votre PC admin est branché sur ce port, changer son VLAN peut couper l'accès.",
+  };
+}
+
 const PORT_FIELD: ActionFieldDefinition = {
   name: 'interface',
   label: 'Port',
@@ -796,6 +865,42 @@ const ACTION_DEFINITIONS: readonly InternalActionDefinition[] = [
     hidden: true,
     fields: [PORT_FIELD, { name: 'description', label: 'Description', type: 'text' }],
     build: buildInterfaceDesc,
+  },
+  {
+    id: 'port_portfast',
+    kinds: ['ios_switch', 'cisco_smb'],
+    icon: 'zap',
+    title: 'PortFast (Spanning-Tree)',
+    desc: '',
+    hidden: true,
+    fields: [PORT_FIELD, { name: 'enabled', label: 'Activer PortFast', type: 'checkbox' }],
+    build: buildPortPortfast,
+  },
+  {
+    id: 'port_poe',
+    kinds: ['ios_switch', 'cisco_smb'],
+    icon: 'zap',
+    title: 'Alimentation PoE du port',
+    desc: '',
+    hidden: true,
+    fields: [PORT_FIELD, { name: 'mode', label: 'Mode PoE', type: 'text' }],
+    build: buildPortPoe,
+  },
+  {
+    id: 'port_profile',
+    kinds: ['cat1900', 'ios_switch', 'cisco_smb'],
+    icon: 'layers',
+    title: 'Profil rapide de port',
+    desc: '',
+    hidden: true,
+    fields: [
+      PORT_FIELD,
+      VLAN_FIELD,
+      { name: 'description', label: 'Description', type: 'text' },
+      { name: 'portfast', label: 'PortFast', type: 'checkbox', defaultValue: true },
+      { name: 'enabled', label: 'Activer le port', type: 'checkbox', defaultValue: true },
+    ],
+    build: buildPortProfile,
   },
 ];
 

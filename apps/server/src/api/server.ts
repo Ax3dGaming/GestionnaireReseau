@@ -19,10 +19,13 @@ import {
   DeviceUpdateSchema,
   EndpointAliasUpsertSchema,
   JournalQuerySchema,
+  MonitorConfigUpdateSchema,
+  MonitorTargetCreateSchema,
   PingRequestSchema,
   ReloadDeviceSchema,
   TracerouteRequestSchema,
   ValidationError,
+  WolRequestSchema,
   buildCiscoAction,
   listActionsForKind,
   validateIpv4,
@@ -39,9 +42,12 @@ import {
 } from '../application/auth-service.js';
 import { BackupService, toBackupDTO } from '../application/backup-service.js';
 import { DiagnosticService } from '../application/diagnostic-service.js';
+import { IpamService } from '../application/ipam-service.js';
+import { MonitorService } from '../application/monitor-service.js';
 import { listLanIpv4Addresses, pcPing, tcpCheck } from '../application/network-probe.js';
 import { SessionManager } from '../application/session-manager.js';
 import { TopologyService } from '../application/topology-service.js';
+import { sendWakeOnLan } from '../application/wol-service.js';
 import type { AppConfig } from '../config/env.js';
 import {
   AppError,
@@ -55,8 +61,11 @@ import {
   fetchDeviceOverview,
   normalizeMac,
   parseCdpNeighbors,
+  parseCiscoDhcpBindingsDetailed,
+  parseCiscoDhcpPools,
   parseCiscoPing,
   parseCiscoTraceroute,
+  parsePowerInline,
 } from '../infrastructure/cisco/cisco-parsers.js';
 import {
   CiscoSession,
@@ -116,6 +125,8 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
   const backups = new BackupService(db, sessions, config);
   const diagnostic = new DiagnosticService(db, sessions);
   const topology = new TopologyService(db, sessions);
+  const ipam = new IpamService(db, sessions, topology);
+  const monitor = new MonitorService(db);
   const auth = new AuthService(db, config);
 
   const initialSettings = db.getSettings();
@@ -1048,6 +1059,117 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     return { ok: true };
   });
 
+  // --- PoE, DHCP Leases, Wake-on-LAN, IPAM & Monitoring 24/7 ----------------
+  app.get('/api/devices/:id/poe', async (request) => {
+    const { id } = request.params as { id: string };
+    const data = await sessions.call(id, async (sess, dev) => {
+      if (DEVICE_KINDS[dev.type].role !== 'switch' || dev.type === 'cat1900') {
+        return { supported: false, totalWatts: 0, usedWatts: 0, remainingWatts: 0, ports: [] };
+      }
+      await sess.ensureEnable();
+      try {
+        const raw = await sess.run('show power inline', 20000);
+        return parsePowerInline(raw);
+      } catch {
+        return { supported: false, totalWatts: 0, usedWatts: 0, remainingWatts: 0, ports: [] };
+      }
+    });
+    return { ok: true, data };
+  });
+
+  app.get('/api/devices/:id/dhcp', async (request) => {
+    const { id } = request.params as { id: string };
+    const data = await sessions.call(id, async (sess, dev) => {
+      if (DEVICE_KINDS[dev.type].role !== 'router') {
+        return { pools: [], leases: [] };
+      }
+      await sess.ensureEnable();
+      let leases: ReturnType<typeof parseCiscoDhcpBindingsDetailed> = [];
+      let pools: ReturnType<typeof parseCiscoDhcpPools> = [];
+      try {
+        leases = parseCiscoDhcpBindingsDetailed(await sess.run('show ip dhcp binding', 20000));
+      } catch {
+        leases = [];
+      }
+      try {
+        pools = parseCiscoDhcpPools(await sess.run('show running-config', 45000));
+      } catch {
+        pools = [];
+      }
+      return { pools, leases };
+    });
+    return { ok: true, data };
+  });
+
+  app.delete('/api/devices/:id/dhcp/bindings/:ip', async (request) => {
+    const { id, ip } = request.params as { id: string; ip: string };
+    const safeIp = validateIpv4(decodeURIComponent(ip), 'Adresse IP du bail');
+    const device = db.getDevice(id);
+    const settings = db.getSettings();
+    await sessions.call(id, async (sess) => {
+      await sess.ensureEnable();
+      await sess.run(`clear ip dhcp binding ${safeIp}`, 15000);
+    });
+    topology.clearCache();
+    db.insertJournal({
+      deviceId: id,
+      deviceName: device.name,
+      title: `Libérer le bail DHCP ${safeIp}`,
+      ok: true,
+      message: 'Bail DHCP libéré',
+      commands: [`clear ip dhcp binding ${safeIp}`],
+      demo: settings.demoMode,
+    });
+    return { ok: true };
+  });
+
+  app.post('/api/wol', async (request) => {
+    const body = parseBody(WolRequestSchema, request.body);
+    const settings = db.getSettings();
+    const res = await sendWakeOnLan(body.mac, body.ip, settings.demoMode);
+    return { ok: true, data: res };
+  });
+
+  app.get('/api/ipam', async () => {
+    const data = await ipam.buildPlan();
+    return { ok: true, data };
+  });
+
+  app.get('/api/monitor', async () => {
+    return { ok: true, data: monitor.getDashboard() };
+  });
+
+  app.patch('/api/monitor/config', async (request) => {
+    const body = parseBody(MonitorConfigUpdateSchema, request.body);
+    const updated = db.updateMonitorConfig(body);
+    if (config.nodeEnv !== 'test') {
+      monitor.reschedule();
+    }
+    return { ok: true, data: db.toPublicMonitorConfig(updated) };
+  });
+
+  app.post('/api/monitor/targets', async (request, reply) => {
+    const body = parseBody(MonitorTargetCreateSchema, request.body);
+    const created = monitor.addTarget(body);
+    return reply.status(201).send({ ok: true, data: created });
+  });
+
+  app.delete('/api/monitor/targets/:id', async (request) => {
+    const { id } = request.params as { id: string };
+    db.deleteMonitorTarget(id);
+    return { ok: true };
+  });
+
+  app.post('/api/monitor/check-now', async () => {
+    await monitor.runCheckCycle();
+    return { ok: true, data: monitor.getDashboard() };
+  });
+
+  app.post('/api/monitor/test-alert', async () => {
+    const res = await monitor.sendTestAlert();
+    return { ok: true, data: res };
+  });
+
   // --- Diagnostic & Journal -------------------------------------------------
   app.post('/api/diagnostic', async () => {
     const report = await diagnostic.runFullDiagnostic();
@@ -1113,6 +1235,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
 
   function startBackgroundTasks(): void {
     sessions.startReaper();
+    monitor.start();
     if (!backupTimer) {
       backupTimer = setInterval(() => {
         void runDailyAutoBackupCheck();
@@ -1123,6 +1246,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
 
   async function stopBackgroundTasks(): Promise<void> {
     sessions.stopReaper();
+    monitor.stop();
     if (backupTimer) {
       clearInterval(backupTimer);
       backupTimer = null;

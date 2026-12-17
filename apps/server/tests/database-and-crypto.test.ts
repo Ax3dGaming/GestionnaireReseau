@@ -38,8 +38,8 @@ describe('SQLite reversible migrations', () => {
     db.exec('PRAGMA foreign_keys = ON;');
 
     const firstUp = migrateUp(db);
-    expect(firstUp).toEqual([1, 2, 3, 4, 5]);
-    expect(getAppliedVersions(db)).toEqual([1, 2, 3, 4, 5]);
+    expect(firstUp).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(getAppliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6]);
 
     const seededDevices = db.prepare('SELECT id FROM devices ORDER BY position_order').all() as Array<{
       id: string;
@@ -47,11 +47,11 @@ describe('SQLite reversible migrations', () => {
     expect(seededDevices.map((d) => d.id)).toEqual(['router', 'switch']);
 
     const rolledBack = migrateDown(db, 0);
-    expect(rolledBack).toEqual([5, 4, 3, 2, 1]);
+    expect(rolledBack).toEqual([6, 5, 4, 3, 2, 1]);
     expect(getAppliedVersions(db)).toEqual([]);
 
     const reapplied = migrateUp(db);
-    expect(reapplied).toEqual([1, 2, 3, 4, 5]);
+    expect(reapplied).toEqual([1, 2, 3, 4, 5, 6]);
     db.close();
   });
 });
@@ -142,6 +142,44 @@ describe('AppDatabase repositories', () => {
 
     appDb.deleteDevice(created.id);
     expect(appDb.listDevices().map((d) => d.id)).toEqual(['router', 'switch']);
+
+    // Monitoring config encryption, targets, checks, and events
+    const updatedCfg = appDb.updateMonitorConfig({
+      enabled: true,
+      intervalSeconds: 30,
+      discordWebhookUrl: 'https://discord.com/api/webhooks/123456/secret-token',
+      telegramBotToken: '123456:ABC-SECRET',
+      telegramChatId: '987654321',
+    });
+    expect(updatedCfg.enabled).toBe(true);
+    expect(updatedCfg.intervalSeconds).toBe(30);
+    expect(updatedCfg.discordWebhookUrl).toBe('https://discord.com/api/webhooks/123456/secret-token');
+    expect(appDb.toPublicMonitorConfig(updatedCfg).hasDiscordWebhook).toBe(true);
+    expect(appDb.toPublicMonitorConfig(updatedCfg).hasTelegramToken).toBe(true);
+
+    const target = appDb.upsertMonitorTarget({
+      id: 'srv-nas',
+      name: 'TrueNAS',
+      host: '192.168.10.10',
+      kind: 'server',
+      enabled: true,
+    });
+    expect(target.host).toBe('192.168.10.10');
+    appDb.insertMonitorCheck('srv-nas', true, 1.4);
+    appDb.insertMonitorCheck('srv-nas', false, null);
+    expect(appDb.getMonitorHistory('srv-nas', 10)).toHaveLength(2);
+    expect(appDb.getMonitorUptime24h('srv-nas')).toBe(50);
+
+    appDb.insertMonitorEvent({
+      targetId: 'srv-nas',
+      targetName: 'TrueNAS',
+      host: '192.168.10.10',
+      status: 'down',
+      message: 'TrueNAS injoignable',
+      notified: false,
+    });
+    expect(appDb.listMonitorEvents(5)[0]?.status).toBe('down');
+    appDb.deleteMonitorTarget('srv-nas');
     appDb.close();
   });
 });

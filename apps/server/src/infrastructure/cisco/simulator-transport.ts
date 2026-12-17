@@ -666,6 +666,31 @@ class SimDevice {
     });
     return [header, ...rows].join('\n');
   }
+
+  renderPowerInline(): string {
+    if (this.kind === 'ios_router' || this.kind === 'cat1900') {
+      return "% Invalid input detected at '^' marker.";
+    }
+    const lines = [
+      'Nominal Power: 382 W',
+      'Consumed Power: 11.4 W',
+      '',
+      'Interface   Admin   Oper    Power (W)  Max (W)  Class',
+      '---------   -----   ----    ---------  -------  -----',
+    ];
+    for (const iface of this.ifaces) {
+      if (iface.hw === 'Virtual') continue;
+      const num = Number(iface.label);
+      const poeOn = iface.admin && iface.link && (num === 4 || num === 5 || num === 14);
+      const watts = num === 4 || num === 5 ? '6.8' : num === 14 ? '4.6' : '0.0';
+      const cls = num === 4 || num === 5 ? '3' : num === 14 ? '2' : '0';
+      const portName = this.kind === 'cisco_smb' ? `gi${iface.label}` : shortenInterfaceName(iface.name);
+      lines.push(
+        `${portName.padEnd(12)}Auto    ${(poeOn ? 'On' : 'Off').padEnd(8)}${watts.padEnd(11)}30.0     ${cls}`,
+      );
+    }
+    return lines.join('\n');
+  }
 }
 
 const REACHABLE_EXTRA = new Set(['8.8.8.8', '1.1.1.1', '192.168.1.10', '203.0.113.1']);
@@ -925,6 +950,14 @@ export class SimulatorTransport implements DeviceTransport {
     }
     if (matchCommand(line, 'show ip dhcp binding')) {
       this.outQueue.push(`${line}\n${this.dev.renderDhcpBindings()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show power inline')) {
+      this.outQueue.push(`${line}\n${this.dev.renderPowerInline()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'clear ip dhcp binding *')) {
+      this.outQueue.push(`${line}\n${this.promptString()}`);
       return;
     }
     if (matchCommand(line, 'write memory') || matchCommand(line, 'copy running-config startup-config')) {

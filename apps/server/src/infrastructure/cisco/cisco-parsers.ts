@@ -4,10 +4,14 @@ import {
   type CdpNeighborDTO,
   type DeviceKind,
   type DeviceOverviewDTO,
+  type DevicePoeSummaryDTO,
+  type DhcpLeaseDTO,
+  type DhcpPoolDTO,
   type InterfaceInfoDTO,
   type InterfaceMediaKind,
   type InterfaceVisualState,
   type PingResultDTO,
+  type PortPoeDTO,
   type TracerouteHopDTO,
   type VlanInfoDTO,
 } from '@gr/shared';
@@ -754,6 +758,199 @@ export function parseCiscoDhcpBindings(text: string): DhcpBindingEntry[] {
     out.push({ ip, mac, hostname: hostMatch?.[1] ?? null });
   }
   return out;
+}
+
+export function parseCiscoDhcpBindingsDetailed(text: string): DhcpLeaseDTO[] {
+  const out: DhcpLeaseDTO[] = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('IP') || line.startsWith('Bindings')) continue;
+    const m =
+      /^(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}(?:\.[0-9a-f]{2})?|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})\s+(.*)$/i.exec(
+        line,
+      );
+    if (!m) continue;
+    const ip = m[1]!;
+    const mac = normalizeMac(m[2]!);
+    if (!mac) continue;
+    const rest = m[3] ?? '';
+    const typeMatch = /\b(Automatic|Manual|Active)\b/i.exec(rest);
+    const type = typeMatch?.[1] ?? 'Automatic';
+    const expiration = typeMatch
+      ? rest.slice(0, typeMatch.index).trim() || 'Actif'
+      : rest.trim() || 'Actif';
+    const afterType = typeMatch ? rest.slice(typeMatch.index + typeMatch[0].length).trim() : '';
+    const hostMatch = /^([A-Za-z0-9._-]{2,63})/.exec(afterType);
+    out.push({
+      ip,
+      mac,
+      hostname: hostMatch?.[1] ?? null,
+      expiration,
+      type,
+    });
+  }
+  return out;
+}
+
+export function parseCiscoDhcpPools(runningConfig: string): DhcpPoolDTO[] {
+  const excluded: Array<{ from: string; to: string }> = [];
+  const pools: DhcpPoolDTO[] = [];
+  let current: {
+    name: string;
+    network: string;
+    mask: string;
+    gateway: string | null;
+    dns: string[];
+  } | null = null;
+
+  for (const rawLine of runningConfig.split('\n')) {
+    const line = rawLine.trim();
+    const exc = /^ip dhcp excluded-address\s+(\d+\.\d+\.\d+\.\d+)(?:\s+(\d+\.\d+\.\d+\.\d+))?/i.exec(
+      line,
+    );
+    if (exc) {
+      excluded.push({ from: exc[1]!, to: exc[2] ?? exc[1]! });
+      continue;
+    }
+
+    const poolStart = /^ip dhcp pool\s+(\S+)/i.exec(line);
+    if (poolStart) {
+      if (current && current.network) {
+        pools.push({ ...current, excludedRanges: [] });
+      }
+      current = { name: poolStart[1]!, network: '', mask: '255.255.255.0', gateway: null, dns: [] };
+      continue;
+    }
+
+    if (current) {
+      if (line === '!' || (!rawLine.startsWith(' ') && !rawLine.startsWith('\t') && line.length > 0)) {
+        if (current.network) {
+          pools.push({ ...current, excludedRanges: [] });
+        }
+        current = null;
+        continue;
+      }
+      const net = /^network\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)/i.exec(line);
+      if (net) {
+        current.network = net[1]!;
+        current.mask = net[2]!;
+      }
+      const gw = /^default-router\s+(\d+\.\d+\.\d+\.\d+)/i.exec(line);
+      if (gw) {
+        current.gateway = gw[1]!;
+      }
+      const dns = /^dns-server\s+(.+)$/i.exec(line);
+      if (dns) {
+        current.dns = dns[1]!.trim().split(/\s+/).filter((s) => /^\d+\.\d+\.\d+\.\d+$/.test(s));
+      }
+    }
+  }
+  if (current && current.network) {
+    pools.push({ ...current, excludedRanges: [] });
+  }
+
+  for (const pool of pools) {
+    const prefix = pool.network.split('.').slice(0, 3).join('.');
+    pool.excludedRanges = excluded.filter((r) => r.from.startsWith(`${prefix}.`));
+  }
+
+  return pools;
+}
+
+function normalizeWatts(rawValue: number, unitHint = ''): number {
+  if (!Number.isFinite(rawValue)) return 0;
+  if (/mw/i.test(unitHint) || rawValue > 2000) {
+    return Math.round((rawValue / 1000) * 10) / 10;
+  }
+  return Math.round(rawValue * 10) / 10;
+}
+
+export function parsePowerInline(text: string): DevicePoeSummaryDTO {
+  if (!text.trim() || /%(?:\s*Unrecognized|\s*Invalid|Wrong number)/i.test(text)) {
+    return { supported: false, totalWatts: 0, usedWatts: 0, remainingWatts: 0, ports: [] };
+  }
+
+  const ports: PortPoeDTO[] = [];
+  let totalWatts = 0;
+  let usedWatts = 0;
+  let remainingWatts = 0;
+
+  // IOS summary row: "1     370.0     15.4     354.6"
+  const iosSummary = /^\s*\d+\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*$/m.exec(text);
+  if (iosSummary) {
+    totalWatts = Number(iosSummary[1]!);
+    usedWatts = Number(iosSummary[2]!);
+    remainingWatts = Number(iosSummary[3]!);
+  }
+
+  // Cisco SMB summary lines (e.g. "Nominal Power: 382 W", "Power limit: 382 W", "Consumed Power: 12.4 W" or mW)
+  const nomMatch = /(?:Nominal|Max|Total|Available)\s+Power\s*[:=]\s*(\d+(?:\.\d+)?)\s*(m?W)?/i.exec(text);
+  if (nomMatch && totalWatts === 0) {
+    totalWatts = normalizeWatts(Number(nomMatch[1]!), nomMatch[2] ?? '');
+  }
+  const consMatch = /(?:Consumed|Used)\s+Power\s*[:=]\s*(\d+(?:\.\d+)?)\s*(m?W)?/i.exec(text);
+  if (consMatch && usedWatts === 0) {
+    usedWatts = normalizeWatts(Number(consMatch[1]!), consMatch[2] ?? '');
+  }
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('-') || /^Interface|^Port|^Module/i.test(line)) continue;
+
+    // Match e.g.:
+    // gi1   Auto   On    4.200   30.000   2
+    // gi1   auto   on    4.2     Class 2  ...
+    // Fa0/1 auto   on    15.4    IP Phone 3   15.4
+    // gi2   never  off   0.0     n/a      0.0
+    const m =
+      /^((?:gi|fa|te|ge|Gi|Fa|Te)\d+(?:\/\d+)*)\s+(auto|never|static|off|on|enabled|disabled)\s+(on|off|searching|fault|deny|delivering|disabled)\s+(\d+(?:\.\d+)?)(.*)$/i.exec(
+        line,
+      );
+    if (!m) continue;
+
+    const port = m[1]!;
+    const admin = m[2]!.toLowerCase();
+    const status = m[3]!.toLowerCase();
+    const powerWatts = normalizeWatts(Number(m[4]!));
+    const tail = m[5]?.trim() ?? '';
+
+    const nums = Array.from(tail.matchAll(/\b(\d+(?:\.\d+)?)\b/g)).map((x) => Number(x[1]!));
+    const maxCandidate = nums.find((n) => n >= 4 && (n <= 90 || n >= 4000));
+    const maxWatts = maxCandidate !== undefined ? normalizeWatts(maxCandidate) : null;
+    const classMatch = /\b(?:class\s*)?([0-4])\b/i.exec(tail);
+    const deviceClass = classMatch?.[1] ? `Classe ${classMatch[1]}` : '';
+
+    ports.push({
+      port,
+      admin,
+      status,
+      powerWatts,
+      maxWatts,
+      deviceClass,
+    });
+  }
+
+  if (ports.length === 0 && totalWatts === 0) {
+    return { supported: false, totalWatts: 0, usedWatts: 0, remainingWatts: 0, ports: [] };
+  }
+
+  if (usedWatts === 0) {
+    usedWatts = Math.round(ports.reduce((acc, p) => acc + p.powerWatts, 0) * 10) / 10;
+  }
+  if (totalWatts === 0 && ports.length > 0) {
+    totalWatts = 382; // Standard SG350-28MP fallback if summary header omitted
+  }
+  if (remainingWatts === 0 && totalWatts > 0) {
+    remainingWatts = Math.max(0, Math.round((totalWatts - usedWatts) * 10) / 10);
+  }
+
+  return {
+    supported: true,
+    totalWatts,
+    usedWatts,
+    remainingWatts,
+    ports,
+  };
 }
 
 export function parseLldpNeighbors(text: string): CdpNeighborDTO[] {

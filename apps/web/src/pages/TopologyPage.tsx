@@ -13,6 +13,7 @@ import {
   Laptop,
   Monitor,
   Network,
+  Power,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -593,6 +594,7 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
   const [aliasNotes, setAliasNotes] = useState('');
   const [aliasPanelUrl, setAliasPanelUrl] = useState('');
   const [savingAlias, setSavingAlias] = useState(false);
+  const [sendingWol, setSendingWol] = useState(false);
 
   const loadTopology = useCallback(async (force = false) => {
     setLoading(true);
@@ -653,6 +655,18 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
       void loadTopology(true);
     } else {
       onToast(res.error ?? "Impossible d'enregistrer ces réglages.", 'ko');
+    }
+  }
+
+  async function handleSendWol() {
+    if (!selected || selected.endpoint.mac.startsWith('neighbor:')) return;
+    setSendingWol(true);
+    const res = await api.sendWol(selected.endpoint.mac, selected.endpoint.ip ?? undefined);
+    setSendingWol(false);
+    if (res.ok && res.data) {
+      onToast(res.data.message, 'ok');
+    } else {
+      onToast(res.error ?? 'Échec de l’envoi Wake-on-LAN.', 'ko');
     }
   }
 
@@ -932,6 +946,23 @@ export function TopologyPage({ onNavigate, onToast }: TopologyPageProps) {
                 </div>
               ) : null}
             </div>
+
+            {!selected.endpoint.mac.startsWith('neighbor:') ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div className="text-xs text-slate-600">
+                  <span className="font-semibold text-slate-800">Wake-on-LAN</span> · Allumer cette machine à distance
+                </div>
+                <button
+                  type="button"
+                  disabled={sendingWol}
+                  onClick={() => void handleSendWol()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {sendingWol ? 'Envoi…' : 'Allumer (WoL)'}
+                </button>
+              </div>
+            ) : null}
 
             <form onSubmit={handleSaveAlias} className="space-y-3">
               <div>

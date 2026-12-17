@@ -7,12 +7,15 @@ import {
   parseCdpNeighbors,
   parseCiscoArpTable,
   parseCiscoDhcpBindings,
+  parseCiscoDhcpBindingsDetailed,
+  parseCiscoDhcpPools,
   parseCiscoPing,
   parseCiscoTraceroute,
   parseIosVlanBrief,
   parseIpInterfaceBrief,
   parseLldpNeighbors,
   parseMacAddressTable,
+  parsePowerInline,
   parseSmbInterfacesStatus,
   parseSmbVlans,
   parseVersion,
@@ -186,6 +189,85 @@ describe('Cisco CLI output parsers', () => {
     );
     expect(cdpSingleSpace).toEqual([
       { device: '008e73230918', local: 'Gig 0/1', platform: 'SG350-28M', remote: 'gi25' },
+    ]);
+  });
+
+  it('parses PoE (SMB SG350 and IOS) as well as router DHCP pools and detailed leases', () => {
+    const smbPoe = parsePowerInline(
+      [
+        'Nominal Power: 382 W',
+        'Consumed Power: 19.5 W',
+        'Interface   Admin    Oper        Power (W)   Class   Device',
+        '---------   ------   ---------   ---------   -----   ------',
+        'gi1         auto     on          12.4        4       Access-Point',
+        'gi2         auto     searching   0.0         0       n/a',
+        'gi3         never    off         0.0         0       n/a',
+      ].join('\n'),
+    );
+    expect(smbPoe.supported).toBe(true);
+    expect(smbPoe.totalWatts).toBe(382);
+    expect(smbPoe.usedWatts).toBe(19.5);
+    expect(smbPoe.remainingWatts).toBe(362.5);
+    expect(smbPoe.ports).toHaveLength(3);
+    expect(smbPoe.ports[0]).toMatchObject({
+      port: 'gi1',
+      admin: 'auto',
+      status: 'on',
+      powerWatts: 12.4,
+      deviceClass: 'Classe 4',
+    });
+    expect(smbPoe.ports[2]).toMatchObject({ port: 'gi3', admin: 'never', status: 'off' });
+
+    const iosPoe = parsePowerInline(
+      [
+        'Module   Available     Used     Remaining',
+        '          (Watts)     (Watts)    (Watts)',
+        '------   ---------   --------   ---------',
+        '1           370.0       15.4       354.6',
+        'Interface Admin  Oper       Power   Device              Class Max',
+        '                            (Watts)',
+        '--------- ------ ---------- ------- ------------------- ----- ----',
+        'Gi1/0/1   auto   on         15.4    AIR-CAP2702I        4     30.0',
+        'Gi1/0/2   off    off        0.0     n/a                 n/a   30.0',
+      ].join('\n'),
+    );
+    expect(iosPoe.totalWatts).toBe(370);
+    expect(iosPoe.usedWatts).toBe(15.4);
+    expect(iosPoe.ports[0]).toMatchObject({ port: 'Gi1/0/1', powerWatts: 15.4, status: 'on' });
+
+    const pools = parseCiscoDhcpPools(
+      [
+        'ip dhcp excluded-address 192.168.10.1 192.168.10.20',
+        'ip dhcp excluded-address 192.168.20.1 192.168.20.99',
+        'ip dhcp pool SERVEURS',
+        ' network 192.168.10.0 255.255.255.0',
+        ' default-router 192.168.10.1',
+        ' dns-server 8.8.8.8 1.1.1.1',
+        'ip dhcp pool POSTES',
+        ' network 192.168.20.0 255.255.255.0',
+        ' default-router 192.168.20.1',
+      ].join('\n'),
+    );
+    expect(pools).toHaveLength(2);
+    expect(pools[0]).toMatchObject({
+      name: 'SERVEURS',
+      network: '192.168.10.0',
+      gateway: '192.168.10.1',
+      dns: ['8.8.8.8', '1.1.1.1'],
+      excludedRanges: [{ from: '192.168.10.1', to: '192.168.10.20' }],
+    });
+
+    const leases = parseCiscoDhcpBindingsDetailed(
+      '192.168.10.21  013c.a82a.fffe.9f  Dec 18 2026 11:00 AM  Automatic  truenas',
+    );
+    expect(leases).toEqual([
+      {
+        ip: '192.168.10.21',
+        mac: '3c:a8:2a:ff:fe:9f',
+        expiration: 'Dec 18 2026 11:00 AM',
+        type: 'Automatic',
+        hostname: 'truenas',
+      },
     ]);
   });
 });

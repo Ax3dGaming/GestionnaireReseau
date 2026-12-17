@@ -17,11 +17,15 @@ import {
   Search,
   Sliders,
   Terminal as TerminalIcon,
+  Trash2,
+  Zap,
 } from 'lucide-react';
 import type {
   ActionDefinitionPublic,
   CdpNeighborDTO,
+  DeviceDhcpInfoDTO,
   DeviceOverviewDTO,
+  DevicePoeSummaryDTO,
   DevicePublicDTO,
   InterfaceInfoDTO,
   PingResultDTO,
@@ -94,6 +98,13 @@ export function DevicePage({
   const [runningConfig, setRunningConfig] = useState<string | null>(null);
   const [runningBusy, setRunningBusy] = useState(false);
 
+  const [poeInfo, setPoeInfo] = useState<DevicePoeSummaryDTO | null>(null);
+  const [poeBusy, setPoeBusy] = useState(false);
+
+  const [dhcpInfo, setDhcpInfo] = useState<DeviceDhcpInfoDTO | null>(null);
+  const [dhcpBusy, setDhcpBusy] = useState(false);
+  const [clearingLeaseIp, setClearingLeaseIp] = useState<string | null>(null);
+
   // Terminal tab state
   const [termEntries, setTermEntries] = useState<TerminalEntry[]>([]);
   const [termPrompt, setTermPrompt] = useState(`${device.name}#`);
@@ -132,6 +143,8 @@ export function DevicePage({
     setTraceRes(null);
     setCdpRes(null);
     setRunningConfig(null);
+    setPoeInfo(null);
+    setDhcpInfo(null);
     setTermEntries([]);
     void loadOverview(false);
   }, [device.id, loadOverview]);
@@ -315,6 +328,43 @@ export function DevicePage({
       setRunningConfig(res.data.config);
     } else {
       onToast(res.error ?? 'Impossible de lire la configuration.', 'ko');
+    }
+  }
+
+  async function handleLoadPoe() {
+    setPoeBusy(true);
+    const res = await api.getDevicePoe(device.id);
+    setPoeBusy(false);
+    if (res.ok && res.data) {
+      setPoeInfo(res.data);
+      if (!res.data.supported) {
+        onToast("Cet appareil ne semble pas exposer d'alimentation PoE.", 'info');
+      }
+    } else {
+      onToast(res.error ?? "Impossible de lire l'état PoE.", 'ko');
+    }
+  }
+
+  async function handleLoadDhcp() {
+    setDhcpBusy(true);
+    const res = await api.getDeviceDhcp(device.id);
+    setDhcpBusy(false);
+    if (res.ok && res.data) {
+      setDhcpInfo(res.data);
+    } else {
+      onToast(res.error ?? 'Impossible de lire les baux DHCP.', 'ko');
+    }
+  }
+
+  async function handleClearDhcpLease(ip: string) {
+    setClearingLeaseIp(ip);
+    const res = await api.clearDhcpBinding(device.id, ip);
+    setClearingLeaseIp(null);
+    if (res.ok) {
+      onToast(`Bail DHCP ${ip} libéré.`, 'ok');
+      void handleLoadDhcp();
+    } else {
+      onToast(res.error ?? 'Impossible de libérer ce bail DHCP.', 'ko');
     }
   }
 
@@ -559,6 +609,65 @@ export function DevicePage({
               <span className="ml-auto text-slate-500">Cliquez sur un port pour le configurer</span>
             </div>
           </div>
+
+          {isSwitch && device.type !== 'cat1900' ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                    <Zap className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">Alimentation PoE+</div>
+                    <div className="text-xs text-slate-500">
+                      {poeInfo?.supported
+                        ? `${poeInfo.usedWatts} W utilisés sur ${poeInfo.totalWatts} W (${poeInfo.remainingWatts} W disponibles)`
+                        : 'Cliquez pour lire la consommation PoE par port (W) sur ce switch.'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={poeBusy}
+                  onClick={() => void handleLoadPoe()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${poeBusy ? 'animate-spin' : ''}`} />
+                  {poeBusy ? 'Lecture…' : poeInfo ? 'Actualiser PoE' : 'Lire le PoE'}
+                </button>
+              </div>
+              {poeInfo?.supported ? (
+                <div className="mt-3">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className="h-full rounded-full bg-amber-500 transition-all"
+                      style={{
+                        width: `${Math.min(100, poeInfo.totalWatts > 0 ? (poeInfo.usedWatts / poeInfo.totalWatts) * 100 : 0)}%`,
+                      }}
+                    />
+                  </div>
+                  {poeInfo.ports.some((p) => p.powerWatts > 0) ? (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {poeInfo.ports
+                        .filter((p) => p.powerWatts > 0)
+                        .map((p) => (
+                          <span
+                            key={p.port}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200"
+                          >
+                            <Zap className="h-3 w-3" /> {p.port} · {p.powerWatts} W
+                          </span>
+                        ))}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11px] text-slate-400">
+                      Aucun équipement actuellement alimenté en PoE.
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -887,6 +996,97 @@ export function DevicePage({
               </pre>
             ) : null}
           </div>
+
+          {/* Router DHCP Leases & Pools */}
+          {!isSwitch ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">Baux &amp; Pools DHCP actifs</h3>
+                  <p className="text-xs text-slate-500">
+                    Consultez les adresses IP distribuées par le routeur et libérez un ancien bail en 1 clic.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={dhcpBusy}
+                  onClick={() => void handleLoadDhcp()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${dhcpBusy ? 'animate-spin' : ''}`} />
+                  {dhcpBusy ? 'Lecture…' : 'Lire les baux DHCP'}
+                </button>
+              </div>
+
+              {dhcpInfo ? (
+                <div className="mt-4 space-y-4">
+                  {dhcpInfo.pools.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {dhcpInfo.pools.map((p) => (
+                        <div
+                          key={p.name}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                        >
+                          <div className="font-bold text-slate-900">Pool {p.name}</div>
+                          <div className="font-mono text-[11px] text-slate-600">
+                            {p.network} · passerelle {p.gateway ?? '—'}
+                          </div>
+                          {p.excludedRanges.length > 0 ? (
+                            <div className="mt-0.5 text-[10px] text-slate-500">
+                              Réservées : {p.excludedRanges.map((r) => `${r.from}–${r.to}`).join(', ')}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {dhcpInfo.leases.length === 0 ? (
+                    <p className="text-xs text-slate-500">Aucun bail DHCP actif pour le moment.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                            <th className="py-2 pr-3">Adresse IP</th>
+                            <th className="py-2 pr-3">Adresse MAC</th>
+                            <th className="py-2 pr-3">Nom</th>
+                            <th className="py-2 pr-3">Expiration</th>
+                            <th className="py-2 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {dhcpInfo.leases.map((lease) => (
+                            <tr key={`${lease.ip}-${lease.mac}`}>
+                              <td className="py-2 pr-3 font-mono font-semibold text-slate-900">
+                                {lease.ip}
+                              </td>
+                              <td className="py-2 pr-3 font-mono text-slate-600">
+                                {lease.mac.toUpperCase()}
+                              </td>
+                              <td className="py-2 pr-3 text-slate-700">{lease.hostname ?? '—'}</td>
+                              <td className="py-2 pr-3 text-slate-500">{lease.expiration}</td>
+                              <td className="py-2 text-right">
+                                <button
+                                  type="button"
+                                  disabled={clearingLeaseIp === lease.ip}
+                                  onClick={() => void handleClearDhcpLease(lease.ip)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  {clearingLeaseIp === lease.ip ? '…' : 'Libérer'}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -1091,6 +1291,144 @@ export function DevicePage({
                 </button>
               )}
             </div>
+
+            {/* 1-Click Port Profiles + PortFast + PoE on Switches */}
+            {isSwitch && device.type !== 'cat1900' ? (
+              <div className="space-y-3 border-t border-slate-100 pt-4">
+                <div>
+                  <div className="mb-1.5 text-xs font-semibold text-slate-700">
+                    Profils rapides (1 clic : Access + VLAN + PortFast + Activer)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { label: 'Serveur (VLAN 10)', vlan: 10, desc: 'SERVEUR' },
+                        { label: 'Poste / PC (VLAN 20)', vlan: 20, desc: 'POSTE' },
+                        { label: 'Imprimante / 3D (VLAN 10)', vlan: 10, desc: 'IMPRIMANTE' },
+                        { label: 'Admin (VLAN 99)', vlan: 99, desc: 'ADMIN' },
+                      ] as const
+                    ).map((prof) => (
+                      <button
+                        key={prof.label}
+                        type="button"
+                        disabled={actionRunning}
+                        onClick={() => {
+                          const target = selectedPort;
+                          const descToUse = portDescInput.trim() || prof.desc;
+                          setSelectedPort(null);
+                          void executeAction('port_profile', {
+                            interface: target.name,
+                            vlan: prof.vlan,
+                            description: descToUse,
+                            portfast: true,
+                            enabled: true,
+                          });
+                        }}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:border-blue-400 hover:bg-blue-50 hover:text-blue-800"
+                      >
+                        {prof.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={actionRunning}
+                    onClick={() => {
+                      const target = selectedPort;
+                      setSelectedPort(null);
+                      void executeAction('port_portfast', {
+                        interface: target.name,
+                        enabled: true,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Zap className="h-3.5 w-3.5" /> Activer PortFast
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionRunning}
+                    onClick={() => {
+                      const target = selectedPort;
+                      setSelectedPort(null);
+                      void executeAction('port_portfast', {
+                        interface: target.name,
+                        enabled: false,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    Désactiver PortFast
+                  </button>
+                </div>
+
+                {/* PoE Controls for this port */}
+                {(() => {
+                  const portPoe = poeInfo?.ports.find(
+                    (p) => p.port.toLowerCase() === selectedPort.name.toLowerCase(),
+                  );
+                  return (
+                    <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-semibold text-amber-900">
+                          Alimentation PoE{portPoe ? ` · ${portPoe.powerWatts} W (${portPoe.status})` : ''}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={actionRunning}
+                            onClick={() => {
+                              const target = selectedPort;
+                              setSelectedPort(null);
+                              void executeAction('port_poe', {
+                                interface: target.name,
+                                mode: 'cycle',
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                          >
+                            <RefreshCw className="h-3 w-3" /> Redémarrer PoE
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionRunning}
+                            onClick={() => {
+                              const target = selectedPort;
+                              setSelectedPort(null);
+                              void executeAction('port_poe', {
+                                interface: target.name,
+                                mode: 'auto',
+                              });
+                            }}
+                            className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50"
+                          >
+                            Auto
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionRunning}
+                            onClick={() => {
+                              const target = selectedPort;
+                              setSelectedPort(null);
+                              void executeAction('port_poe', {
+                                interface: target.name,
+                                mode: 'never',
+                              });
+                            }}
+                            className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            Couper PoE
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : null}
 
             {device.type !== 'cat1900' ? (
               <div className="border-t border-slate-100 pt-4">

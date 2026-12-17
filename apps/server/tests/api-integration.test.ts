@@ -352,4 +352,107 @@ describe('Fleet, simulator overview, actions, terminal, backups, diff, restore &
     });
     expect(delRes.statusCode).toBe(200);
   });
+
+  it('supports PoE summary, router DHCP leases & release, Wake-on-LAN, IPAM plan, and 24/7 monitoring', async () => {
+    // 1. Switch PoE summary on a Cisco SMB PoE+ switch (SG350-28MP)
+    const smbCreate = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices',
+      headers: mutatingHeaders(),
+      payload: {
+        name: 'Switch SG350 PoE',
+        type: 'cisco_smb',
+        chassisLayout: 'switch_24_2g_2sfp',
+        method: 'ssh',
+        host: '192.168.99.2',
+        port: 22,
+      },
+    });
+    expect(smbCreate.statusCode).toBe(201);
+    const smbId = smbCreate.json().data.id as string;
+
+    const poeRes = await bundle.app.inject({ method: 'GET', url: `/api/devices/${smbId}/poe` });
+    expect(poeRes.statusCode).toBe(200);
+    const poe = poeRes.json().data;
+    expect(poe.supported).toBe(true);
+    expect(poe.totalWatts).toBeGreaterThan(0);
+    expect(poe.ports.length).toBeGreaterThan(0);
+
+    // 2. Router DHCP leases & pools + 1-click release
+    const dhcpRes = await bundle.app.inject({ method: 'GET', url: '/api/devices/router/dhcp' });
+    expect(dhcpRes.statusCode).toBe(200);
+    const dhcp = dhcpRes.json().data;
+    expect(dhcp.pools.length).toBeGreaterThanOrEqual(1);
+    expect(dhcp.leases.length).toBeGreaterThanOrEqual(1);
+
+    const releaseRes = await bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/devices/router/dhcp/bindings/${encodeURIComponent(dhcp.leases[0].ip)}`,
+      headers: mutatingHeaders(),
+    });
+    expect(releaseRes.statusCode).toBe(200);
+
+    // 3. Wake-on-LAN (demo mode)
+    const wolRes = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/wol',
+      headers: mutatingHeaders(),
+      payload: { mac: '4c:72:b9:11:22:33', ip: '192.168.1.10' },
+    });
+    expect(wolRes.statusCode).toBe(200);
+    expect(wolRes.json().data.demoMode).toBe(true);
+    expect(wolRes.json().data.mac).toBe('4c:72:b9:11:22:33');
+
+    // 4. IPAM automatic plan
+    const ipamRes = await bundle.app.inject({ method: 'GET', url: '/api/ipam' });
+    expect(ipamRes.statusCode).toBe(200);
+    const ipam = ipamRes.json().data;
+    expect(ipam.subnets.length).toBeGreaterThanOrEqual(1);
+    expect(ipam.subnets[0].entries.length).toBeGreaterThanOrEqual(2);
+    expect(ipam.subnets[0].nextSuggestedStaticIp).toBeTruthy();
+
+    // 5. 24/7 Monitoring dashboard, config, custom target, and check-now
+    const monInit = await bundle.app.inject({ method: 'GET', url: '/api/monitor' });
+    expect(monInit.statusCode).toBe(200);
+    expect(monInit.json().data.targets.length).toBeGreaterThanOrEqual(1);
+
+    const monCfg = await bundle.app.inject({
+      method: 'PATCH',
+      url: '/api/monitor/config',
+      headers: mutatingHeaders(),
+      payload: { enabled: true, intervalSeconds: 45 },
+    });
+    expect(monCfg.statusCode).toBe(200);
+    expect(monCfg.json().data.enabled).toBe(true);
+    expect(monCfg.json().data.intervalSeconds).toBe(45);
+
+    const addTarget = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/monitor/targets',
+      headers: mutatingHeaders(),
+      payload: { name: 'Serveur Local', host: '127.0.0.1', kind: 'server', enabled: true },
+    });
+    expect(addTarget.statusCode).toBe(201);
+    const targetId = addTarget.json().data.id as string;
+
+    const checkNow = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/monitor/check-now',
+      headers: mutatingHeaders(),
+      payload: {},
+    });
+    expect(checkNow.statusCode).toBe(200);
+    const targetAfter = checkNow
+      .json()
+      .data.targets.find((t: { id: string }) => t.id === targetId);
+    expect(targetAfter.status).toBe('up');
+    expect(targetAfter.history.length).toBeGreaterThanOrEqual(1);
+
+    const delTarget = await bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/monitor/targets/${encodeURIComponent(targetId)}`,
+      headers: mutatingHeaders(),
+    });
+    expect(delTarget.statusCode).toBe(200);
+  });
 });

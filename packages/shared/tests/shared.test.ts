@@ -122,6 +122,49 @@ describe('cisco-actions', () => {
     expect(routerActions).toContain('dhcp');
     expect(routerActions).toContain('nat');
   });
+
+  it('builds 1-click port_profile, port_portfast, and port_poe commands for Cisco SMB and IOS switches', () => {
+    const profileSmb = buildCiscoAction(
+      'cisco_smb',
+      'port_profile',
+      { interface: 'gi2', vlan: 10, description: 'TrueNAS', portfast: true },
+      { kind: 'cisco_smb', host: '192.168.99.2', networkMethod: true, interfaces: [] },
+    );
+    expect(profileSmb.commands.map((c) => c.command)).toEqual([
+      'interface gi2',
+      'description TrueNAS',
+      'switchport mode access',
+      'switchport access vlan 10',
+      'spanning-tree portfast',
+      'no shutdown',
+      'exit',
+    ]);
+
+    const poeCycle = buildCiscoAction(
+      'cisco_smb',
+      'port_poe',
+      { interface: 'gi5', mode: 'cycle' },
+      { kind: 'cisco_smb', host: '192.168.99.2', networkMethod: true, interfaces: [] },
+    );
+    expect(poeCycle.commands.map((c) => c.command)).toEqual([
+      'interface gi5',
+      'power inline never',
+      'power inline auto',
+      'exit',
+    ]);
+
+    const portfastDisable = buildCiscoAction(
+      'ios_switch',
+      'port_portfast',
+      { interface: 'Fa0/3', enabled: false },
+      { kind: 'ios_switch', host: '192.168.1.2', networkMethod: true, interfaces: [] },
+    );
+    expect(portfastDisable.commands.map((c) => c.command)).toEqual([
+      'interface Fa0/3',
+      'no spanning-tree portfast',
+      'exit',
+    ]);
+  });
 });
 
 describe('config-diff and restore extraction', () => {
