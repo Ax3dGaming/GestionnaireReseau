@@ -221,6 +221,49 @@ export const MonitorConfigUpdateSchema = z.object({
   notifyOnRecovery: z.boolean().optional(),
 });
 
+const DISCORD_SNOWFLAKE_REGEX = /^\d{17,20}$/;
+
+function isValidSnowflakeList(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  return trimmed
+    .split(/[\s,;]+/)
+    .filter(Boolean)
+    .every((part) => DISCORD_SNOWFLAKE_REGEX.test(part));
+}
+
+export const DiscordBotConfigUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  botToken: z.string().trim().max(150).optional(),
+  clearBotToken: z.boolean().optional(),
+  guildId: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === '' || DISCORD_SNOWFLAKE_REGEX.test(v),
+      'ID de serveur Discord invalide (17 à 20 chiffres).',
+    )
+    .optional(),
+  allowedUserIds: z
+    .string()
+    .trim()
+    .max(300)
+    .refine(
+      isValidSnowflakeList,
+      'IDs utilisateur Discord invalides (17 à 20 chiffres, séparés par des virgules).',
+    )
+    .optional(),
+  allowedChannelId: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === '' || DISCORD_SNOWFLAKE_REGEX.test(v),
+      'ID de salon Discord invalide (17 à 20 chiffres).',
+    )
+    .optional(),
+  allowControlCommands: z.boolean().optional(),
+});
+
 export interface DevicePublicDTO {
   id: string;
   name: string;
@@ -592,4 +635,49 @@ export interface MonitorDashboardDTO {
   config: MonitorConfigPublicDTO;
   targets: MonitorTargetStatusDTO[];
   recentEvents: MonitorEventDTO[];
+}
+
+export type DiscordBotConnectionState = 'disabled' | 'connecting' | 'connected' | 'error';
+
+export interface DiscordBotConfigPublicDTO {
+  enabled: boolean;
+  hasBotToken: boolean;
+  guildId: string;
+  allowedUserIds: string;
+  allowedChannelId: string;
+  allowControlCommands: boolean;
+}
+
+export interface DiscordBotCommandInfoDTO {
+  name: string;
+  usage: string;
+  description: string;
+  category: 'essential' | 'manage' | 'control';
+  requiresConfirmation: boolean;
+}
+
+export interface DiscordBotLogEntryDTO {
+  id: number;
+  timestamp: string;
+  userId: string;
+  username: string;
+  command: string;
+  ok: boolean;
+  summary: string;
+}
+
+export interface DiscordBotStatusDTO {
+  state: DiscordBotConnectionState;
+  botTag: string | null;
+  applicationId: string | null;
+  registeredCommandsCount: number;
+  lastConnectedAt: string | null;
+  lastError: string | null;
+}
+
+export interface DiscordBotDashboardDTO {
+  config: DiscordBotConfigPublicDTO;
+  status: DiscordBotStatusDTO;
+  commands: DiscordBotCommandInfoDTO[];
+  recentLogs: DiscordBotLogEntryDTO[];
 }

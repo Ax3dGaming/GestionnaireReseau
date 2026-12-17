@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bell,
+  Bot,
   CheckCircle2,
   Download,
   HeartPulse,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { MonitorDashboardDTO, MonitorTargetKind } from '@gr/shared';
 import { api } from '../api/client';
+import { DiscordBotPanel } from '../components/DiscordBotPanel';
 
 interface MonitorPageProps {
   onToast: (message: string, kind?: 'ok' | 'ko' | 'info') => void;
@@ -28,6 +30,7 @@ const KIND_LABELS: Record<MonitorTargetKind, string> = {
 };
 
 export function MonitorPage({ onToast }: MonitorPageProps) {
+  const [activeTab, setActiveTab] = useState<'monitor' | 'discord_bot'>('monitor');
   const [data, setData] = useState<MonitorDashboardDTO | null>(null);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -221,9 +224,11 @@ export function MonitorPage({ onToast }: MonitorPageProps) {
               <HeartPulse className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-900">Surveillance 24/7 &amp; Alertes</h1>
+              <h1 className="text-xl font-bold text-slate-900">
+                Surveillance 24/7, Alertes &amp; Bot Discord
+              </h1>
               <p className="mt-0.5 text-xs text-slate-500">
-                Vérification automatique en continu de tes équipements Cisco, serveurs (Proxmox, TrueNAS…), imprimantes et d&apos;Internet, avec alertes Discord / Telegram.
+                Vérification continue de tes équipements Cisco, serveurs et d&apos;Internet, alertes automatiques et pilotage interactif via Bot Discord.
               </p>
             </div>
           </div>
@@ -279,6 +284,38 @@ export function MonitorPage({ onToast }: MonitorPageProps) {
         ) : null}
       </div>
 
+      {/* Section tabs */}
+      <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setActiveTab('monitor')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            activeTab === 'monitor'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <HeartPulse className="h-3.5 w-3.5" />
+          Surveillance &amp; Alertes
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('discord_bot')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            activeTab === 'discord_bot'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Bot className="h-3.5 w-3.5" />
+          Bot Discord interactif
+        </button>
+      </div>
+
+      {activeTab === 'discord_bot' ? (
+        <DiscordBotPanel onToast={onToast} />
+      ) : (
+        <>
       {/* Monitored Targets Grid */}
       {loading && !data ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
@@ -575,6 +612,8 @@ export function MonitorPage({ onToast }: MonitorPageProps) {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

@@ -301,6 +301,30 @@ export const MIGRATIONS: readonly Migration[] = [
       DROP TABLE IF EXISTS monitor_config;
     `,
   },
+  {
+    version: 7,
+    name: '007_discord_bot',
+    up: `
+      CREATE TABLE IF NOT EXISTS discord_bot_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0,
+        bot_token_enc TEXT NOT NULL DEFAULT '',
+        guild_id TEXT NOT NULL DEFAULT '',
+        allowed_user_ids TEXT NOT NULL DEFAULT '',
+        allowed_channel_id TEXT NOT NULL DEFAULT '',
+        allow_control_commands INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT OR IGNORE INTO discord_bot_config (
+        id, enabled, bot_token_enc, guild_id, allowed_user_ids,
+        allowed_channel_id, allow_control_commands, updated_at
+      ) VALUES (1, 0, '', '', '', '', 1, datetime('now'));
+    `,
+    down: `
+      DROP TABLE IF EXISTS discord_bot_config;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

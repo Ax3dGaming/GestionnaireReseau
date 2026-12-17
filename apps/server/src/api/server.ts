@@ -17,6 +17,7 @@ import {
   DEVICE_KINDS,
   DeviceCreateSchema,
   DeviceUpdateSchema,
+  DiscordBotConfigUpdateSchema,
   EndpointAliasUpsertSchema,
   JournalQuerySchema,
   MonitorConfigUpdateSchema,
@@ -42,6 +43,7 @@ import {
 } from '../application/auth-service.js';
 import { BackupService, toBackupDTO } from '../application/backup-service.js';
 import { DiagnosticService } from '../application/diagnostic-service.js';
+import { DiscordBotService } from '../application/discord-bot-service.js';
 import { IpamService } from '../application/ipam-service.js';
 import { MonitorService } from '../application/monitor-service.js';
 import { listLanIpv4Addresses, pcPing, tcpCheck } from '../application/network-probe.js';
@@ -81,6 +83,7 @@ export interface ServerBundle {
   readonly db: AppDatabase;
   readonly sessions: SessionManager;
   readonly backups: BackupService;
+  readonly discordBot: DiscordBotService;
   readonly config: AppConfig;
   readonly listenHost: string;
   startBackgroundTasks(): void;
@@ -127,6 +130,15 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
   const topology = new TopologyService(db, sessions);
   const ipam = new IpamService(db, sessions, topology);
   const monitor = new MonitorService(db);
+  const discordBot = new DiscordBotService({
+    db,
+    sessions,
+    topology,
+    ipam,
+    monitor,
+    backups,
+    diagnostic,
+  });
   const auth = new AuthService(db, config);
 
   const initialSettings = db.getSettings();
@@ -1170,6 +1182,27 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     return { ok: true, data: res };
   });
 
+  // --- Interactive Discord Bot ----------------------------------------------
+  app.get('/api/discord-bot', async () => {
+    return { ok: true, data: discordBot.getDashboard() };
+  });
+
+  app.patch('/api/discord-bot/config', async (request) => {
+    const body = parseBody(DiscordBotConfigUpdateSchema, request.body);
+    db.updateDiscordBotConfig(body);
+    if (config.nodeEnv !== 'test') {
+      discordBot.reconnect();
+    }
+    return { ok: true, data: discordBot.getDashboard() };
+  });
+
+  app.post('/api/discord-bot/reconnect', async () => {
+    if (config.nodeEnv !== 'test') {
+      discordBot.reconnect();
+    }
+    return { ok: true, data: discordBot.getDashboard() };
+  });
+
   // --- Diagnostic & Journal -------------------------------------------------
   app.post('/api/diagnostic', async () => {
     const report = await diagnostic.runFullDiagnostic();
@@ -1236,6 +1269,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
   function startBackgroundTasks(): void {
     sessions.startReaper();
     monitor.start();
+    discordBot.start();
     if (!backupTimer) {
       backupTimer = setInterval(() => {
         void runDailyAutoBackupCheck();
@@ -1247,6 +1281,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
   async function stopBackgroundTasks(): Promise<void> {
     sessions.stopReaper();
     monitor.stop();
+    discordBot.stop();
     if (backupTimer) {
       clearInterval(backupTimer);
       backupTimer = null;
@@ -1261,6 +1296,7 @@ export async function createServer(config: AppConfig): Promise<ServerBundle> {
     db,
     sessions,
     backups,
+    discordBot,
     config,
     listenHost,
     startBackgroundTasks,

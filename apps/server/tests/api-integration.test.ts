@@ -455,4 +455,133 @@ describe('Fleet, simulator overview, actions, terminal, backups, diff, restore &
     });
     expect(delTarget.statusCode).toBe(200);
   });
+
+  it('configures the Discord bot, enforces whitelist & guardrails, and executes slash commands with button confirmations', async () => {
+    const initRes = await bundle.app.inject({ method: 'GET', url: '/api/discord-bot' });
+    expect(initRes.statusCode).toBe(200);
+    expect(initRes.json().data.commands).toHaveLength(17);
+
+    // Reject invalid Discord snowflake IDs
+    const badCfg = await bundle.app.inject({
+      method: 'PATCH',
+      url: '/api/discord-bot/config',
+      headers: mutatingHeaders(),
+      payload: { allowedUserIds: 'not-a-snowflake' },
+    });
+    expect(badCfg.statusCode).toBe(400);
+
+    // Fail-closed before any user is whitelisted
+    const blockedBefore = await bundle.discordBot.commands.executeSlashCommand({
+      userId: '111222333444555666',
+      username: 'axed',
+      channelId: '555666777888999000',
+      name: 'status',
+      options: {},
+    });
+    expect(blockedBefore.ok).toBe(false);
+
+    // Save valid whitelist & config
+    const saveCfg = await bundle.app.inject({
+      method: 'PATCH',
+      url: '/api/discord-bot/config',
+      headers: mutatingHeaders(),
+      payload: {
+        enabled: true,
+        botToken: 'test-token-value',
+        guildId: '999888777666555444',
+        allowedUserIds: '111222333444555666',
+        allowControlCommands: true,
+      },
+    });
+    expect(saveCfg.statusCode).toBe(200);
+    expect(saveCfg.json().data.config.hasBotToken).toBe(true);
+
+    // Unauthorized user is still rejected
+    const unauth = await bundle.discordBot.commands.executeSlashCommand({
+      userId: '222333444555666777',
+      username: 'intrus',
+      channelId: '555666777888999000',
+      name: 'list',
+      options: {},
+    });
+    expect(unauth.ok).toBe(false);
+
+    // Add a Cisco SMB PoE+ switch so PoE / port-profile commands run against it
+    await bundle.app.inject({
+      method: 'POST',
+      url: '/api/devices',
+      headers: mutatingHeaders(),
+      payload: {
+        name: 'SW1 SG350',
+        type: 'cisco_smb',
+        chassisLayout: 'switch_24_2g_2sfp',
+        method: 'ssh',
+        host: '192.168.1.2',
+        port: 22,
+      },
+    });
+
+    const authCtx = {
+      userId: '111222333444555666',
+      username: 'axed',
+      channelId: '555666777888999000',
+    };
+
+    // Core read & manage commands
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'help', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'status', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'list', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'ping', options: { cible: '127.0.0.1' } })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'ipam', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'alerts', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'wol', options: { machine: '4c:72:b9:11:22:33' } })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'poe', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'dhcp', options: {} })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'port', options: { numero: 1 } })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'backup', options: { appareil: 'router' } })).ok).toBe(true);
+    expect((await bundle.discordBot.commands.executeSlashCommand({ ...authCtx, name: 'diag', options: {} })).ok).toBe(true);
+
+    // Control command requires button confirmation, then executes on Confirm
+    const dhcpPrompt = await bundle.discordBot.commands.executeSlashCommand({
+      ...authCtx,
+      name: 'dhcp-release',
+      options: { ip: '192.168.1.10' },
+    });
+    expect(dhcpPrompt.ok).toBe(true);
+    const confirmBtn = dhcpPrompt.components?.[0]?.components?.[0];
+    expect(confirmBtn?.custom_id.startsWith('confirm:')).toBe(true);
+
+    const confirmed = await bundle.discordBot.commands.executeButtonAction({
+      ...authCtx,
+      customId: confirmBtn!.custom_id,
+    });
+    expect(confirmed.ok).toBe(true);
+    expect(confirmed.embeds[0]?.title).toContain('libéré');
+
+    // Port-profile returns confirmation buttons and Cancel aborts cleanly
+    const profilePrompt = await bundle.discordBot.commands.executeSlashCommand({
+      ...authCtx,
+      name: 'port-profile',
+      options: { port: 4, profil: 'serveur', nom: 'Imprimante-3D' },
+    });
+    expect(profilePrompt.ok).toBe(true);
+    const cancelBtn = profilePrompt.components?.[0]?.components?.[1];
+    expect(cancelBtn?.custom_id.startsWith('cancel:')).toBe(true);
+
+    const cancelled = await bundle.discordBot.commands.executeButtonAction({
+      ...authCtx,
+      customId: cancelBtn!.custom_id,
+    });
+    expect(cancelled.ok).toBe(true);
+    expect(cancelled.embeds[0]?.title).toContain('annulée');
+
+    // Guardrail blocks turning off an uplink/trunk port (Port 25 in simulator)
+    const blockedTrunk = await bundle.discordBot.commands.executeSlashCommand({
+      ...authCtx,
+      name: 'port-toggle',
+      options: { port: 25, etat: 'off' },
+    });
+    expect(blockedTrunk.ok).toBe(false);
+    expect(blockedTrunk.embeds[0]?.title).toContain('bloquée');
+  });
 });

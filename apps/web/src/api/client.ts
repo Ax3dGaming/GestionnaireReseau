@@ -15,6 +15,7 @@ import type {
   DeviceStatusDTO,
   DeviceDhcpInfoDTO,
   DiagnosticReportDTO,
+  DiscordBotDashboardDTO,
   EndpointAliasDTO,
   EndpointIcon,
   IpamPlanDTO,
@@ -327,6 +328,12 @@ export const api = {
       method: 'POST',
       body: {},
     }),
+
+  getDiscordBot: () => request<DiscordBotDashboardDTO>('/api/discord-bot'),
+  updateDiscordBotConfig: (patch: Record<string, unknown>) =>
+    request<DiscordBotDashboardDTO>('/api/discord-bot/config', { method: 'PATCH', body: patch }),
+  reconnectDiscordBot: () =>
+    request<DiscordBotDashboardDTO>('/api/discord-bot/reconnect', { method: 'POST', body: {} }),
 
   listJournal: (params: {
     page?: number;

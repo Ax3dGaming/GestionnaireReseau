@@ -38,8 +38,8 @@ describe('SQLite reversible migrations', () => {
     db.exec('PRAGMA foreign_keys = ON;');
 
     const firstUp = migrateUp(db);
-    expect(firstUp).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(getAppliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(firstUp).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(getAppliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
     const seededDevices = db.prepare('SELECT id FROM devices ORDER BY position_order').all() as Array<{
       id: string;
@@ -47,11 +47,11 @@ describe('SQLite reversible migrations', () => {
     expect(seededDevices.map((d) => d.id)).toEqual(['router', 'switch']);
 
     const rolledBack = migrateDown(db, 0);
-    expect(rolledBack).toEqual([6, 5, 4, 3, 2, 1]);
+    expect(rolledBack).toEqual([7, 6, 5, 4, 3, 2, 1]);
     expect(getAppliedVersions(db)).toEqual([]);
 
     const reapplied = migrateUp(db);
-    expect(reapplied).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(reapplied).toEqual([1, 2, 3, 4, 5, 6, 7]);
     db.close();
   });
 });
@@ -180,6 +180,26 @@ describe('AppDatabase repositories', () => {
     });
     expect(appDb.listMonitorEvents(5)[0]?.status).toBe('down');
     appDb.deleteMonitorTarget('srv-nas');
+
+    // Discord Bot encrypted config persistence
+    const botCfg = appDb.updateDiscordBotConfig({
+      enabled: true,
+      botToken: 'MTIzNDU2Nzg5.secret.token',
+      guildId: '123456789012345678',
+      allowedUserIds: '987654321098765432',
+      allowControlCommands: false,
+    });
+    expect(botCfg.enabled).toBe(true);
+    expect(botCfg.botToken).toBe('MTIzNDU2Nzg5.secret.token');
+    expect(appDb.toPublicDiscordBotConfig(botCfg)).toMatchObject({
+      enabled: true,
+      hasBotToken: true,
+      guildId: '123456789012345678',
+      allowedUserIds: '987654321098765432',
+      allowControlCommands: false,
+    });
+    const clearedBot = appDb.updateDiscordBotConfig({ clearBotToken: true });
+    expect(clearedBot.botToken).toBe('');
     appDb.close();
   });
 });

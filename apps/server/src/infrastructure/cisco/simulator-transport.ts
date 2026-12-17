@@ -344,7 +344,8 @@ class SimDevice {
     return this.ifaces.find((iface) => {
       const full = iface.name.replace(/\s+/g, '').toLowerCase();
       const short = shortenInterfaceName(iface.name).replace(/\s+/g, '').toLowerCase();
-      return full === norm || short === norm;
+      const smb = `gi${iface.label}`.toLowerCase();
+      return full === norm || short === norm || smb === norm;
     });
   }
 
@@ -396,6 +397,13 @@ class SimDevice {
   }
 
   renderIntDescriptions(): string {
+    if (this.kind === 'cisco_smb') {
+      const header = 'Port      Description\n--------  --------------------';
+      const rows = this.ifaces
+        .filter((i) => !i.name.startsWith('Vlan'))
+        .map((i) => `${`gi${i.label}`.padEnd(10)}${i.desc}`);
+      return [header, ...rows].join('\n');
+    }
     const header = 'Interface                      Status         Protocol Description';
     const rows = this.ifaces.map((i) => {
       const sh = shortenInterfaceName(i.name);
@@ -404,6 +412,39 @@ class SimDevice {
       return `${sh.padEnd(31)}${status.padEnd(15)}${proto.padEnd(9)}${i.desc}`;
     });
     return [header, ...rows].join('\n');
+  }
+
+  renderSmbInterfacesStatus(): string {
+    const header = [
+      'Port     Type         Duplex  Speed Neg      ctrl State       Pressure Mode',
+      '-------- ------------ ------  ----- -------- ---- ----------- -------- -------',
+    ];
+    const rows = this.ifaces
+      .filter((i) => !i.name.startsWith('Vlan'))
+      .map((i) => {
+        const port = `gi${i.label}`.padEnd(9);
+        const type = i.hw.includes('SFP')
+          ? '1G-Fiber    '
+          : i.label === '25' || i.label === '26'
+            ? '1G-Combo-C  '
+            : '1G-Copper   ';
+        const up = i.admin && i.link;
+        return up
+          ? `${port}${type} Full    1000  Enabled  Off  Up          Disabled Off`
+          : `${port}${type}   --      --     --     --  Down           --     --`;
+      });
+    return [...header, ...rows].join('\n');
+  }
+
+  renderSmbInterfacesConfig(): string {
+    const header = [
+      'Port      Type         Duplex  Speed  Neg      Flow  Admin  Back',
+      '--------  -----------  ------  -----  -------  ----  -----  ----',
+    ];
+    const rows = this.ifaces
+      .filter((i) => !i.name.startsWith('Vlan'))
+      .map((i) => `${`gi${i.label}`.padEnd(10)}1G-Copper    Full    1000   Enabled  Off   ${i.admin ? 'Up   ' : 'Down '}  Disabled`);
+    return [...header, ...rows].join('\n');
   }
 
   renderCat1900Interfaces(): string {
@@ -908,6 +949,26 @@ export class SimulatorTransport implements DeviceTransport {
     }
     if (matchCommand(line, 'show interfaces description')) {
       this.outQueue.push(`${line}\n${this.dev.renderIntDescriptions()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show interfaces status')) {
+      this.outQueue.push(`${line}\n${this.dev.renderSmbInterfacesStatus()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show interfaces configuration')) {
+      this.outQueue.push(`${line}\n${this.dev.renderSmbInterfacesConfig()}\n${this.promptString()}`);
+      return;
+    }
+    if (matchCommand(line, 'show system')) {
+      this.outQueue.push(
+        `${line}\nSystem Description: SG350-28MP 28-Port Gigabit PoE Managed Switch\nSystem Up Time (days,hour:min:sec): 01,04:12:00\n${this.promptString()}`,
+      );
+      return;
+    }
+    if (matchCommand(line, 'show ip interface')) {
+      this.outQueue.push(
+        `${line}\nIP Address        I/F       Type     Status\n${this.dev.mgmtIp}/24   vlan 1    Static   Valid\n${this.promptString()}`,
+      );
       return;
     }
     if (matchCommand(line, 'show interface')) {

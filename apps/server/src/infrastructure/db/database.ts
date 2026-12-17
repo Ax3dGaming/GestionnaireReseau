@@ -7,6 +7,7 @@ import {
   type ConnectionMethod,
   type DeviceKind,
   type DevicePublicDTO,
+  type DiscordBotConfigPublicDTO,
   type EndpointAliasDTO,
   type EndpointIcon,
   type JournalEntryDTO,
@@ -117,6 +118,25 @@ export interface StoredMonitorTarget {
   enabled: boolean;
   managedDeviceId: string | null;
   createdAt: string;
+}
+
+interface DiscordBotConfigRow {
+  enabled: number;
+  bot_token_enc: string;
+  guild_id: string;
+  allowed_user_ids: string;
+  allowed_channel_id: string;
+  allow_control_commands: number;
+  updated_at: string;
+}
+
+export interface StoredDiscordBotConfig {
+  enabled: boolean;
+  botToken: string;
+  guildId: string;
+  allowedUserIds: string;
+  allowedChannelId: string;
+  allowControlCommands: boolean;
 }
 
 interface MonitorTargetRow {
@@ -990,5 +1010,87 @@ export class AppDatabase {
       notified: Boolean(r.notified),
       createdAt: r.created_at,
     }));
+  }
+
+  // --- Discord Bot Configuration --------------------------------------------
+  getDiscordBotConfig(): StoredDiscordBotConfig {
+    const row = this.db
+      .prepare('SELECT * FROM discord_bot_config WHERE id = 1')
+      .get() as unknown as DiscordBotConfigRow | undefined;
+    if (!row) {
+      return {
+        enabled: false,
+        botToken: '',
+        guildId: '',
+        allowedUserIds: '',
+        allowedChannelId: '',
+        allowControlCommands: true,
+      };
+    }
+    return {
+      enabled: Boolean(row.enabled),
+      botToken: this.vault.unprotect(row.bot_token_enc),
+      guildId: row.guild_id,
+      allowedUserIds: row.allowed_user_ids,
+      allowedChannelId: row.allowed_channel_id,
+      allowControlCommands: Boolean(row.allow_control_commands),
+    };
+  }
+
+  toPublicDiscordBotConfig(cfg: StoredDiscordBotConfig): DiscordBotConfigPublicDTO {
+    return {
+      enabled: cfg.enabled,
+      hasBotToken: Boolean(cfg.botToken),
+      guildId: cfg.guildId,
+      allowedUserIds: cfg.allowedUserIds,
+      allowedChannelId: cfg.allowedChannelId,
+      allowControlCommands: cfg.allowControlCommands,
+    };
+  }
+
+  updateDiscordBotConfig(patch: {
+    enabled?: boolean;
+    botToken?: string;
+    clearBotToken?: boolean;
+    guildId?: string;
+    allowedUserIds?: string;
+    allowedChannelId?: string;
+    allowControlCommands?: boolean;
+  }): StoredDiscordBotConfig {
+    const row = this.db
+      .prepare('SELECT * FROM discord_bot_config WHERE id = 1')
+      .get() as unknown as DiscordBotConfigRow;
+
+    let tokenEnc = row.bot_token_enc;
+    if (patch.clearBotToken) {
+      tokenEnc = '';
+    } else if (patch.botToken !== undefined && patch.botToken !== '') {
+      tokenEnc = this.vault.protect(patch.botToken);
+    }
+
+    const normalizedUsers =
+      patch.allowedUserIds !== undefined
+        ? patch.allowedUserIds
+            .split(/[\s,;]+/)
+            .filter(Boolean)
+            .join(', ')
+        : row.allowed_user_ids;
+
+    this.db
+      .prepare(
+        `UPDATE discord_bot_config
+         SET enabled = ?, bot_token_enc = ?, guild_id = ?, allowed_user_ids = ?,
+             allowed_channel_id = ?, allow_control_commands = ?, updated_at = datetime('now')
+         WHERE id = 1`,
+      )
+      .run(
+        (patch.enabled ?? Boolean(row.enabled)) ? 1 : 0,
+        tokenEnc,
+        patch.guildId ?? row.guild_id,
+        normalizedUsers,
+        patch.allowedChannelId ?? row.allowed_channel_id,
+        (patch.allowControlCommands ?? Boolean(row.allow_control_commands)) ? 1 : 0,
+      );
+    return this.getDiscordBotConfig();
   }
 }
