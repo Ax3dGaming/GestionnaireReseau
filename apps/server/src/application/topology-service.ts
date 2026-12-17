@@ -223,6 +223,7 @@ interface RawDeviceDiscovery {
   readonly macTable: MacTableEntry[];
   readonly arpEntries: ArpEntry[];
   readonly arpMap: Map<string, string>;
+  readonly dhcpIpMap: Map<string, string>;
   readonly dhcpHostnames: Map<string, string>;
   readonly neighbors: CdpNeighborDTO[];
   readonly error: string | null;
@@ -259,10 +260,30 @@ export class TopologyService {
       devices.map((dev) => this.discoverDevice(dev)),
     );
 
-    // Merge ARP & DHCP bindings from every queried Cisco device (Cisco router bindings take precedence over host ARP)
+    // Merge live ARP first (preferring freshest ARP age), then fallback to DHCP bindings only if MAC has no live ARP.
+    // This prevents stale non-expired DHCP leases (e.g. .21) from overriding a machine's new static IP (e.g. .10).
+    const bestArpAgeByMac = new Map<string, number>();
     for (const d of discoveries) {
+      for (const entry of d.arpEntries) {
+        if (entry.isSelf) continue;
+        const age = entry.ageMin ?? Number.MAX_SAFE_INTEGER;
+        const prevAge = bestArpAgeByMac.get(entry.mac);
+        if (prevAge === undefined || age <= prevAge) {
+          globalMacToIp.set(entry.mac, entry.ip);
+          bestArpAgeByMac.set(entry.mac, age);
+        }
+      }
       for (const [mac, ip] of d.arpMap.entries()) {
-        globalMacToIp.set(mac, ip);
+        if (!bestArpAgeByMac.has(mac)) {
+          globalMacToIp.set(mac, ip);
+        }
+      }
+    }
+    for (const d of discoveries) {
+      for (const [mac, ip] of d.dhcpIpMap.entries()) {
+        if (!globalMacToIp.has(mac)) {
+          globalMacToIp.set(mac, ip);
+        }
       }
       for (const [mac, host] of d.dhcpHostnames.entries()) {
         globalMacToHostname.set(mac, host);
@@ -624,6 +645,7 @@ export class TopologyService {
         let macTable: MacTableEntry[] = [];
         const arpEntries: ArpEntry[] = [];
         const arpMap = new Map<string, string>();
+        const dhcpIpMap = new Map<string, string>();
         const dhcpHostnames = new Map<string, string>();
         const neighbors: CdpNeighborDTO[] = [];
 
@@ -687,7 +709,7 @@ export class TopologyService {
           try {
             const bindings = parseCiscoDhcpBindings(await sess.run('show ip dhcp binding', 15000));
             for (const b of bindings) {
-              arpMap.set(b.mac, b.ip);
+              dhcpIpMap.set(b.mac, b.ip);
               if (b.hostname) {
                 dhcpHostnames.set(b.mac, b.hostname);
               }
@@ -708,6 +730,7 @@ export class TopologyService {
           macTable,
           arpEntries,
           arpMap,
+          dhcpIpMap,
           dhcpHostnames,
           neighbors,
           error: null,
@@ -720,6 +743,7 @@ export class TopologyService {
         macTable: [],
         arpEntries: [],
         arpMap: new Map(),
+        dhcpIpMap: new Map(),
         dhcpHostnames: new Map(),
         neighbors: [],
         error: err instanceof Error ? err.message : String(err),

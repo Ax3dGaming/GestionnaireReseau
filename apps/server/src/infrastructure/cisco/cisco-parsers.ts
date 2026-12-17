@@ -674,6 +674,7 @@ export interface ArpEntry {
   readonly mac: string;
   readonly iface: string | null;
   readonly isSelf: boolean;
+  readonly ageMin: number | null;
 }
 
 export function parseCiscoArpEntries(text: string): ArpEntry[] {
@@ -691,11 +692,14 @@ export function parseCiscoArpEntries(text: string): ArpEntry[] {
     if (ios) {
       const mac = normalizeMac(ios[3]!);
       if (mac) {
+        const ageRaw = ios[2]!;
+        const ageNum = /^\d+$/.test(ageRaw) ? Number(ageRaw) : null;
         out.push({
           ip: ios[1]!,
           mac,
           iface: ios[4] ?? null,
-          isSelf: ios[2] === '-',
+          isSelf: ageRaw === '-',
+          ageMin: ageNum,
         });
       }
       continue;
@@ -714,6 +718,7 @@ export function parseCiscoArpEntries(text: string): ArpEntry[] {
           mac,
           iface: smb[1] ?? null,
           isSelf: (smb[4] ?? '').toLowerCase() === 'static' && !smb[1],
+          ageMin: null,
         });
       }
     }
